@@ -1,6 +1,7 @@
 """Run on the primary as operator, against its local API and real PostgreSQL."""
 import os
 import base64
+import hashlib
 import json
 import secrets
 import time
@@ -97,6 +98,19 @@ try:
     assert call("messages",msg,upload)[0]==201
     assert call("messages",msg,upload)[0]==200
     if db_name.startswith("psms_qa_"):
+        sql("UPDATE accounts SET plan='plus' WHERE sg_subject='"+a["subject"]+"'")
+        temporary = call("computers", {}, owner)[1]["token"]
+        permanent = call("computers", {"never_expires":True}, owner)[1]["token"]
+        assert call("computers", {"never_expires":True}, temporary)[0]==403
+        sessions = {row["id"]: row for row in call("phones", token=owner)[1]["phones"]}
+        for key, forever in ((temporary, False), (permanent, True)):
+            kid = hashlib.sha256(key.encode()).hexdigest()[:16]
+            assert sessions[kid]["connected_at"] > 0
+            assert (sessions[kid]["expires_at"] is None) == forever
+            assert call("me", token=key)[0]==200
+            assert call("phones/"+kid, token=owner, method="DELETE")[0]==204
+            assert call("me", token=key)[0]==401
+        sql("UPDATE accounts SET plan='free' WHERE sg_subject='"+a["subject"]+"'")
         # Exercise role transitions in an isolated database with existing sessions.
         def grant(ttl):
             sql("INSERT INTO admin_role_snapshot VALUES(true,jsonb_build_array('"+a["subject"]+"'::text),now()+interval '"+ttl+"') ON CONFLICT(singleton) DO UPDATE SET subjects=excluded.subjects,expires_at=excluded.expires_at")

@@ -220,12 +220,14 @@ async fn me(State(a): State<App>, h: HeaderMap) -> Reply {
             "admin":row.get::<_,bool>(7)}),
     ))
 }
-/// A year-long token for a computer that serves this inbox, such as pSMS for Mac sending
+/// A token for a computer that serves this inbox, such as pSMS for Mac sending
 /// queued texts. It can do what a signed-in inbox can, and is listed and removed with phones.
 #[derive(Deserialize, Default)]
 struct ComputerRequest {
     /// The pSMS app asking, such as "pSMS for Mac". Leave out for a public API token.
     client: Option<String>,
+    #[serde(default)]
+    never_expires: bool,
 }
 /// pSMS's own apps that a computer token can belong to; their calls aren't rate-limited.
 const APPS: [&str; 2] = ["pSMS for Mac", "pSMS self-hosted sync"];
@@ -235,21 +237,28 @@ async fn computer(
     body: Option<Json<ComputerRequest>>,
 ) -> Result<axum::response::Response, Failure> {
     use axum::response::IntoResponse;
-    let client = body
-        .and_then(|Json(b)| b.client)
-        .filter(|c| APPS.contains(&c.as_str()));
+    let Json(request) = body.unwrap_or_default();
+    if request.never_expires && (request.client.is_some() || h.contains_key("x-psms-inbox")) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let client = request.client.filter(|c| APPS.contains(&c.as_str()));
     let id = identity(&a, &h, false).await?;
     if !plans::gates(&a, id).await?.replies {
         return Ok(plans::upgrade("Replying from anywhere"));
     }
     let db = a.pool.get().await.map_err(|_| DOWN)?;
     let (token, digest) = new_token();
-    db.execute(
-        "INSERT INTO sessions(digest,account_id,expires_at,scope,client) VALUES($1,$2,now()+interval '1 year','computer',$3)",
-        &[&digest, &id, &client],
+    let inserted = db.execute(
+        "INSERT INTO sessions(digest,account_id,expires_at,scope,client,issued_at)
+         SELECT $1,$2,CASE WHEN $4 THEN 'infinity'::timestamptz ELSE now()+interval '1 year' END,'computer',$3,now()
+         WHERE NOT $4 OR EXISTS (SELECT 1 FROM sessions WHERE digest=$5 AND account_id=$2 AND scope='owner' AND expires_at>now())",
+        &[&digest, &id, &client, &request.never_expires, &bearer(&h)?],
     )
     .await
     .map_err(|_| DOWN)?;
+    if inserted == 0 {
+        return Err(StatusCode::FORBIDDEN);
+    }
     Ok(Json(json!({"token":token})).into_response())
 }
 async fn pair(State(a): State<App>, h: HeaderMap) -> Result<axum::response::Response, Failure> {
@@ -824,10 +833,11 @@ async fn phones(State(a): State<App>, h: HeaderMap) -> Reply {
     let rows = db
         .query(
             "SELECT substr(encode(digest,'hex'),1,16),
-                    floor(extract(epoch FROM expires_at - interval '1 year'))::bigint,
+                    floor(extract(epoch FROM coalesce(issued_at,expires_at - interval '1 year')))::bigint,
                     floor(extract(epoch FROM used_at))::bigint,
                     floor(extract(epoch FROM last_used_at))::bigint, scope,
-                    floor(extract(epoch FROM checked_in_at))::bigint
+                    floor(extract(epoch FROM checked_in_at))::bigint,
+                    CASE WHEN isfinite(expires_at) THEN floor(extract(epoch FROM expires_at))::bigint END, client
              FROM sessions WHERE account_id=$1 AND scope IN ('upload','computer') AND expires_at>now()
              ORDER BY last_used_at DESC NULLS LAST, expires_at DESC LIMIT 50",
             &[&user],
@@ -841,6 +851,8 @@ async fn phones(State(a): State<App>, h: HeaderMap) -> Reply {
         "last_message_at": r.get::<_, Option<i64>>(3),
         "kind": if r.get::<_, String>(4) == "computer" { "computer" } else { "phone" },
         "checked_in_at": r.get::<_, Option<i64>>(5),
+        "expires_at": r.get::<_, Option<i64>>(6),
+        "client": r.get::<_, Option<String>>(7),
     })).collect::<Vec<_>>()})))
 }
 async fn remove_phone(

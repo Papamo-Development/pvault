@@ -208,4 +208,6 @@ For an AI client, run `psms init` and register `psms mcp` as a stdio server. The
 
 The public product page, downloads and setup guide are available at [Papamo Software](https://www.papamo.dev/sms). Singapore, South America, North America and Warsaw run separate archives. Regional replication is asynchronous and checks available capacity. The default interval is six hours.
 
+Hosted API keys can optionally last until revoked. Desktop pairing and self-hosted token management keep their separate existing lifetimes.
+
 Webhook management: both HTTP APIs support single-destination GET and PATCH with the existing owner/API bearer. This HTTP integration change leaves individual read/edit controls for the desktop, CLI, MCP and hosted web inbox as a parity gap.
