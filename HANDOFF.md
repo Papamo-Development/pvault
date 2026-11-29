@@ -207,3 +207,5 @@ The desktop makes every change through the local API (`desktop-ui/src/api.rs`): 
 For an AI client, run `psms init` and register `psms mcp` as a stdio server. The tools support combined message filters, message lookup by UUID, contact expansion and paginated contact history. A recovery key enables local decryption and shares matching message content with the selected AI client.
 
 The public product page, downloads and setup guide are available at [Papamo Software](https://www.papamo.dev/sms). Singapore, South America, North America and Warsaw run separate archives. Regional replication is asynchronous and checks available capacity. The default interval is six hours.
+
+Webhook management: both HTTP APIs support single-destination GET and PATCH with the existing owner/API bearer. This HTTP integration change leaves individual read/edit controls for the desktop, CLI, MCP and hosted web inbox as a parity gap.

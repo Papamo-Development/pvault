@@ -136,6 +136,45 @@ pub async fn add(State(a): State<App>, h: HeaderMap, Json(add): Json<Add>) -> Re
     }
     Ok(Json(json!({"id": id, "url": u.as_str(), "secret": secret})))
 }
+pub async fn read(State(a): State<App>, h: HeaderMap, Path(id): Path<String>) -> Reply {
+    let user = identity(&a, &h, false).await?;
+    let row = a.pool.get().await.map_err(|_| DOWN)?
+        .query_opt("SELECT url,floor(extract(epoch FROM created_at))::bigint FROM hosted_webhooks WHERE id=$1 AND account_id=$2", &[&id, &user])
+        .await.map_err(|_| DOWN)?.ok_or(StatusCode::NOT_FOUND)?;
+    Ok(Json(
+        json!({"id": id, "url": row.get::<_, String>(0), "created_at": row.get::<_, i64>(1)}),
+    ))
+}
+pub async fn update(
+    State(a): State<App>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    Json(add): Json<Add>,
+) -> Reply {
+    let user = allowed(&a, &h).await?;
+    let url = valid_url(add.url.trim()).ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+    let changed = a
+        .pool
+        .get()
+        .await
+        .map_err(|_| DOWN)?
+        .execute(
+            "UPDATE hosted_webhooks SET url=$1 WHERE id=$2 AND account_id=$3",
+            &[&url.as_str(), &id, &user],
+        )
+        .await
+        .map_err(|error| {
+            if error.code() == Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION) {
+                StatusCode::CONFLICT
+            } else {
+                DOWN
+            }
+        })?;
+    if changed == 0 {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(Json(json!({"id": id, "url": url.as_str()})))
+}
 pub async fn remove(
     State(a): State<App>,
     h: HeaderMap,

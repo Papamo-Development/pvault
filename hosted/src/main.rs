@@ -1011,7 +1011,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/team", get(teams::list).post(teams::add))
         .route("/team/{id}", delete(teams::remove))
         .route("/webhooks", get(webhooks::list).post(webhooks::add))
-        .route("/webhooks/{id}", delete(webhooks::remove))
+        .route(
+            "/webhooks/{id}",
+            get(webhooks::read)
+                .patch(webhooks::update)
+                .delete(webhooks::remove),
+        )
         .route("/webhooks/deliveries", get(webhooks::log))
         .route("/webhooks/deliveries/{id}/replay", post(webhooks::replay))
         .route("/admin/accounts/{id}/plan", put(plans::admin_assign))

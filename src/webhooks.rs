@@ -3,7 +3,7 @@ use axum::{
     Json, Router,
     extract::{Path, State},
     http::StatusCode,
-    routing::{delete, get, post},
+    routing::{get, post},
 };
 use rusqlite::OptionalExtension;
 use serde::Deserialize;
@@ -46,6 +46,45 @@ async fn create(
         .ok_or(StatusCode::CONFLICT)?;
     Ok((StatusCode::CREATED, Json(json!({"id":id,"token":token}))))
 }
+async fn read(State(a): State<Archive>, Path(id): Path<Uuid>) -> Result<Json<Value>> {
+    let url = a
+        .query(move |db| {
+            db.query_row(
+                "SELECT url FROM webhook_endpoints WHERE id=?1",
+                [id.to_string()],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+        })
+        .await?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    Ok(Json(json!({"id": id, "url": url})))
+}
+async fn update(
+    State(a): State<Archive>,
+    Path(id): Path<Uuid>,
+    Json(d): Json<Destination>,
+) -> Result<Json<Value>> {
+    if !hook_store::valid_url(&d.url) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    a.query(move |db| {
+        match db.execute(
+            "UPDATE webhook_endpoints SET url=?1 WHERE id=?2",
+            [&d.url, &id.to_string()],
+        ) {
+            Ok(0) => Ok(Err(StatusCode::NOT_FOUND)),
+            Ok(_) => Ok(Ok(Json(json!({"id": id, "url": d.url})))),
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE =>
+            {
+                Ok(Err(StatusCode::CONFLICT))
+            }
+            Err(error) => Err(error),
+        }
+    })
+    .await?
+}
 async fn rotate(State(a): State<Archive>, Path(id): Path<Uuid>) -> Result<Json<Value>> {
     let token = a
         .query(move |db| hook_store::rotate(db, &id.to_string()))
@@ -66,7 +105,10 @@ pub fn routes(prefix: &str) -> Router<Archive> {
     Router::new()
         .route(&format!("{prefix}/webhooks"), get(list).post(create))
         .route(&format!("{prefix}/webhooks/{{id}}/rotate"), post(rotate))
-        .route(&format!("{prefix}/webhooks/{{id}}"), delete(remove))
+        .route(
+            &format!("{prefix}/webhooks/{{id}}"),
+            get(read).patch(update).delete(remove),
+        )
 }
 async fn queue_external(a: &Archive, target: &crate::storage::Target) -> Result<()> {
     let after = a

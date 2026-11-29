@@ -81,6 +81,22 @@ class ArchiveTest(unittest.TestCase):
                 raw=dict(id=uuid.uuid4().hex,sender="example",body="test")
                 msg=dict(raw,sender="papamo:encrypted:v1",body=base64.b64encode(secrets.token_bytes(48)).decode())
                 path="/messages/"+msg["id"]
+                api = self.cli("manage","access","create","api","--days","7")
+                url = "https://127.0.0.1:1/original"
+                status, created = self.request("POST","/webhooks",api,{"url":url})
+                self.assertEqual(status, 201)
+                resource = "/webhooks/" + created["id"]
+                expected = {"id":created["id"], "url":url}
+                self.assertEqual(self.request("GET",resource,api), (200,expected))
+                self.assertIn(expected,self.request("GET","/webhooks",api)[1]["webhooks"])
+                self.assertEqual(self.request("PATCH",resource,upload,{"url":url})[0],401)
+                self.assertEqual(self.request("PATCH",resource,api,{"url":"http://example.org"})[0],400)
+                expected["url"] = url + "/new"
+                self.assertEqual(self.request("PATCH",resource,api,{"url":expected["url"]}), (200,expected))
+                self.assertEqual(self.request("GET",resource,api), (200,expected))
+                self.assertEqual(self.request("DELETE",resource,api)[0],204)
+                self.assertEqual(self.request("GET",resource,api)[0],404)
+                self.assertEqual(self.request("PATCH",resource,api,{"url":url})[0],404)
                 hooks = []
                 for target in ("first","second"):
                     response, hook = self.request("POST","/webhooks",owner,{"url":f"https://127.0.0.1:1/{target}"})

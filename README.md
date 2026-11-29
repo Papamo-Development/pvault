@@ -123,7 +123,17 @@ To search, run `psms contact-id --key-file archive-recovery-key.txt` on the owne
 
 In desktop Settings, create an Owner API token or a Browser autofill token, choose an expiration and click **Create token**. A one-time dialog displays the bearer and copies it to the clipboard. Choose **Copy again** while the dialog is open. Rotation opens the same dialog for the replacement token. Rotation replaces the selected token immediately. Revocation disables it. Existing installation administrator credentials remain separately managed. Browser tokens can only fetch recent encrypted Actions envelopes. Use separate tokens per webhook destination. Event delivery credentials must be available to the sending daemon, so protect archive files and backups.
 
-Create HTTPS destinations under Settings, or use `POST /v1/webhooks` with an owner bearer token and a JSON object containing `url`. List with GET, rotate with `POST /v1/webhooks/ID/rotate`, and remove with `DELETE /v1/webhooks/ID`. Creation and rotation return the new token once. Each destination receives a JSON object with delivery_id, event and message_id. Handle repeated deliveries idempotently. Message content and sender names are excluded.
+Send your API key in the `Authorization: Bearer <API_KEY>` header. Use your configured API prefix (normally `/v1`) with an Owner API token on a self-hosted archive, or `/free/v1` with a computer/API token on your hosted regional endpoint. Hosted creation and updates require a plan with managed webhooks.
+
+| Method | Path after the prefix | Action |
+| --- | --- | --- |
+| POST | `/webhooks` | Create with `{"url":"https://example.com/sms"}`. Save the delivery bearer returned once as `token` (self-hosted) or `secret` (hosted). |
+| GET | `/webhooks` | List destinations. |
+| GET | `/webhooks/{id}` | Read one destination. |
+| PATCH | `/webhooks/{id}` | Send the same URL payload to update the destination. The ID and delivery bearer stay the same. |
+| DELETE | `/webhooks/{id}` | Remove the destination and its queued deliveries. |
+
+Self-hosted archives also support `POST /webhooks/{id}/rotate` under the same prefix to replace the delivery bearer. Each destination receives a JSON object with delivery_id, event and message_id. Handle repeated deliveries idempotently. Message content and sender names are excluded.
 
 ## Browser autofill
 
