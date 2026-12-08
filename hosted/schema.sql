@@ -147,7 +147,8 @@ CREATE TABLE IF NOT EXISTS browser_access (
 );
 GRANT SELECT,INSERT,UPDATE,DELETE ON browser_access TO psms_runtime;
 ALTER TABLE sessions DROP CONSTRAINT IF EXISTS sessions_scope_check;
-ALTER TABLE sessions ADD CONSTRAINT sessions_scope_check CHECK (scope IN ('owner','upload','computer'));
+-- 'autofill' is pAutofill's year-long session: it reads recent one-time codes and nothing else.
+ALTER TABLE sessions ADD CONSTRAINT sessions_scope_check CHECK (scope IN ('owner','upload','computer','autofill'));
 -- Texts queued in an inbox for pSMS for Mac (or another sending device), sealed with the
 -- archive key. The envelope is dropped once the device reports the text sent.
 CREATE TABLE IF NOT EXISTS outbox (

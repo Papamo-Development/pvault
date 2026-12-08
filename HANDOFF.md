@@ -97,6 +97,7 @@ AGENTS.md asks every surface to match. Web is the hosted inbox at papamo.dev/sms
 | Recovery kit again | Settings | Settings | `onboard` writes a fresh kit | — |
 | Appearance | Settings | Settings | `manage theme` | — |
 | Browser autofill | Settings | Access tokens | `manage access` | — |
+| pAutofill desktop app reads one-time codes | Signs in through papamo.dev and gets a year-long `autofill` session; listed in Settings as **pAutofill** with Revoke | Self-hosted: the browser token from Access tokens, made to last a year | `manage access create browser --days 365` | — (the app is the client) |
 | Scoped tokens, webhooks, sync timing | — (hosted has none) | Settings | `manage` | — |
 | Connected phones list | Settings | — (one upload token) | `manage access` | — |
 | Hosted archive | Yes | Yes: setup's "Use my papamo.dev inbox" or Settings → Reply from anywhere; reads, stars, read status, cards and replies through the relay's computer token, refetching when the outbox claim reports a newer message | Gap | Gap |
@@ -153,7 +154,7 @@ The desktop groups incoming messages into conversations and supports dark mode. 
 Hosted accounts have a plan (`accounts.plan` → `plans`): Free, Plus and Enterprise. Self-hosted pSMS has no plans or limits.
 
 - Free: the latest 100 messages (a new message deletes the oldest unstarred one; an all-starred full archive refuses with 507), 3 phones, replies, autofill, contact cards, and 100 API calls per 30 minutes. Plus and Enterprise are unlimited and include webhooks; both are not yet open for sign-up (no billing yet), and the pricing page offers a waitlist or contact link.
-- `archive_quota` gives each account's effective limits and gates; admins (`admin_role_snapshot`) are unlimited. Gates: `max_phones` on `/pair`, `replies` on `/computers` and `/outbox`, `autofill` on `/auth/browser`, all answering 402. `webhooks` is reported for hosted webhooks when they are built.
+- `archive_quota` gives each account's effective limits and gates; admins (`admin_role_snapshot`) are unlimited. Gates: `max_phones` on `/pair`, `replies` on `/computers` and `/outbox`, `autofill` on `/auth/browser` and on `/computers` for pAutofill, all answering 402. `webhooks` is reported for hosted webhooks when they are built.
 - API throttle (`throttle` in `hosted/src/main.rs`): counts requests made with computer tokens per account in 30-minute windows, with `x-ratelimit-*` headers and 429 plus `Retry-After`. The signed-in inbox, phone uploads and the Mac relay's claim and result calls are not counted.
 - `GET /free/v1/plans` is public and cached (five minutes in memory and `Cache-Control: public, max-age=300`); papamo.dev/sms renders it with five-minute revalidation. Admins edit plans in the inbox (Account → Edit plans), through `GET/PUT /free/v1/admin/plans[/{id}]`; saving clears the server cache and revalidates /sms. The runtime role can update only the editable plan columns.
 - Admins move accounts between plans by hand in the same dialog (search by name or account number), through `GET /free/v1/admin/accounts?q=` and `PUT /free/v1/admin/accounts/{id}/plan`. There is no billing yet, so this is how paid plans are granted.
@@ -174,6 +175,14 @@ Desktop setup no longer makes its own hosted shortcut or key. "Use my papamo.dev
 ### One-time codes on the desktop
 
 `desktop-ui/src/otp.rs` finds 4–8 digit codes in texts that mention a code (or the `@site #code` autofill format) and skips amounts, times and phone numbers. New local messages are checked while the archive is unlocked; the relay checks papamo.dev or remote inboxes using `newest` from `POST /outbox/claim`, fetching `GET /messages?limit=5` only when it grows. On macOS the app (as pSMS.app) posts a UserNotifications banner with **Type code** and **Copy code**; development builds without a bundle fall back to an osascript banner. With Accessibility permission, a CGEvent tap swallows a plain Tab and types the code while it is under a minute old. Codes live only in memory. Settings → One-time codes turns this off and asks for Accessibility.
+
+### pAutofill desktop app
+
+The pAutofill desktop app (in the pAutofill repository) signs in on its own through `papamo.dev/login#pautofill-desktop=…`, the same encrypted loopback hand-off pSMS for Mac uses. The site exchanges an owner token and calls `POST /free/v1/computers` with `{"client":"pAutofill"}`. That issues a session with the `autofill` scope for a year and answers `{"token","expires_at"}` (`expires_at` is Unix seconds, now returned for every computer token). Only the owner's own sign-in may ask, never another token or a team inbox (`x-psms-inbox` is refused with 403), and the plan's `autofill` gate applies. An account keeps its 10 newest pAutofill sessions.
+
+The `autofill` scope reads `GET /otp/recent` and `GET /otp/events`, as a browser token does, and can sign itself out with `DELETE /auth/session`. `identity` refuses it, so it cannot read the inbox, send, pair, change contacts or do anything else an owner or computer token can. `/phones` lists it as `kind: "computer"` with `client: "pAutofill"`, so the web inbox, pSMS for Mac and older clients show it among API keys and computers; `DELETE /phones/{id}` revokes it, and erasing the archive removes it. It is not rate-limited. Apply `hosted/schema.sql` before deploying: it widens `sessions_scope_check` to allow `autofill`.
+
+Parity: self-hosted archives have no papamo.dev sign-in. The pAutofill app uses a self-hosted server, browser token and key there, as the extension does, so the desktop app, CLI and MCP need no new feature.
 
 ### Releasing
 

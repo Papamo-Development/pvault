@@ -145,7 +145,7 @@ async fn throttle(
 /// they act on it only while they are members and its plan includes teams.
 pub(crate) async fn identity(app: &App, h: &HeaderMap, upload: bool) -> Result<i64, Failure> {
     let db = app.pool.get().await.map_err(|_| DOWN)?;
-    let me: i64 = db.query_opt("SELECT account_id FROM sessions WHERE digest=$1 AND expires_at>now() AND (scope IN ('owner','computer') OR $2)",&[&bearer(h)?,&upload]).await.map_err(|_|DOWN)?.map(|r|r.get(0)).ok_or(DENIED)?;
+    let me: i64 = db.query_opt("SELECT account_id FROM sessions WHERE digest=$1 AND expires_at>now() AND (scope IN ('owner','computer') OR ($2 AND scope='upload'))",&[&bearer(h)?,&upload]).await.map_err(|_|DOWN)?.map(|r|r.get(0)).ok_or(DENIED)?;
     let Some(inbox) = h
         .get("x-psms-inbox")
         .and_then(|v| v.to_str().ok())
@@ -231,6 +231,27 @@ struct ComputerRequest {
 }
 /// pSMS's own apps that a computer token can belong to; their calls aren't rate-limited.
 const APPS: [&str; 2] = ["pSMS for Mac", "pSMS self-hosted sync"];
+/// pAutofill's desktop app. Its year-long session has the `autofill` scope: it reads one-time
+/// codes through `/otp/recent` and `/otp/events` and signs itself out, nothing else. It is
+/// listed and revoked with computers in Settings.
+const AUTOFILL_APP: &str = "pAutofill";
+/// How many pAutofill sign-ins an account keeps; a new one replaces the oldest.
+const AUTOFILL_SESSIONS: i64 = 10;
+/// The session scope that `/computers` issues to an app.
+fn app_scope(client: Option<&str>) -> &'static str {
+    if client == Some(AUTOFILL_APP) {
+        "autofill"
+    } else {
+        "computer"
+    }
+}
+/// A never-expiring token is for the public API only. It and pAutofill's session belong to the
+/// owner's own archive, never to a team inbox.
+fn refused(request: &ComputerRequest, team: bool) -> bool {
+    let autofill = app_scope(request.client.as_deref()) == "autofill";
+    (request.never_expires && request.client.is_some())
+        || ((request.never_expires || autofill) && team)
+}
 async fn computer(
     State(a): State<App>,
     h: HeaderMap,
@@ -238,28 +259,45 @@ async fn computer(
 ) -> Result<axum::response::Response, Failure> {
     use axum::response::IntoResponse;
     let Json(request) = body.unwrap_or_default();
-    if request.never_expires && (request.client.is_some() || h.contains_key("x-psms-inbox")) {
+    let scope = app_scope(request.client.as_deref());
+    let autofill = scope == "autofill";
+    if refused(&request, h.contains_key("x-psms-inbox")) {
         return Err(StatusCode::FORBIDDEN);
     }
-    let client = request.client.filter(|c| APPS.contains(&c.as_str()));
+    let client = request
+        .client
+        .filter(|c| APPS.contains(&c.as_str()) || c == AUTOFILL_APP);
     let id = identity(&a, &h, false).await?;
-    if !plans::gates(&a, id).await?.replies {
+    let gates = plans::gates(&a, id).await?;
+    if autofill && !gates.autofill {
+        return Ok(plans::upgrade("Browser autofill"));
+    }
+    if !autofill && !gates.replies {
         return Ok(plans::upgrade("Replying from anywhere"));
     }
     let db = a.pool.get().await.map_err(|_| DOWN)?;
     let (token, digest) = new_token();
-    let inserted = db.execute(
+    // A never-expiring token and pAutofill's session need the owner's sign-in, not another token.
+    let issued = db.query_opt(
         "INSERT INTO sessions(digest,account_id,expires_at,scope,client,issued_at)
-         SELECT $1,$2,CASE WHEN $4 THEN 'infinity'::timestamptz ELSE now()+interval '1 year' END,'computer',$3,now()
-         WHERE NOT $4 OR EXISTS (SELECT 1 FROM sessions WHERE digest=$5 AND account_id=$2 AND scope='owner' AND expires_at>now())",
-        &[&digest, &id, &client, &request.never_expires, &bearer(&h)?],
+         SELECT $1,$2,CASE WHEN $4 THEN 'infinity'::timestamptz ELSE now()+interval '1 year' END,$6,$3,now()
+         WHERE NOT ($4 OR $7) OR EXISTS (SELECT 1 FROM sessions WHERE digest=$5 AND account_id=$2 AND scope='owner' AND expires_at>now())
+         RETURNING CASE WHEN isfinite(expires_at) THEN floor(extract(epoch FROM expires_at))::bigint END",
+        &[&digest, &id, &client, &request.never_expires, &bearer(&h)?, &scope, &autofill],
     )
     .await
-    .map_err(|_| DOWN)?;
-    if inserted == 0 {
-        return Err(StatusCode::FORBIDDEN);
+    .map_err(|_| DOWN)?
+    .ok_or(StatusCode::FORBIDDEN)?;
+    if autofill {
+        db.execute(
+            "DELETE FROM sessions WHERE account_id=$1 AND scope='autofill' AND digest NOT IN
+               (SELECT digest FROM sessions WHERE account_id=$1 AND scope='autofill' ORDER BY issued_at DESC NULLS LAST LIMIT $2)",
+            &[&id, &AUTOFILL_SESSIONS],
+        )
+        .await
+        .map_err(|_| DOWN)?;
     }
-    Ok(Json(json!({"token":token})).into_response())
+    Ok(Json(json!({"token":token,"expires_at":issued.get::<_, Option<i64>>(0)})).into_response())
 }
 async fn pair(State(a): State<App>, h: HeaderMap) -> Result<axum::response::Response, Failure> {
     use axum::response::IntoResponse;
@@ -870,7 +908,7 @@ async fn phones(State(a): State<App>, h: HeaderMap) -> Reply {
                     floor(extract(epoch FROM last_used_at))::bigint, scope,
                     floor(extract(epoch FROM checked_in_at))::bigint,
                     CASE WHEN isfinite(expires_at) THEN floor(extract(epoch FROM expires_at))::bigint END, client
-             FROM sessions WHERE account_id=$1 AND scope IN ('upload','computer') AND expires_at>now()
+             FROM sessions WHERE account_id=$1 AND scope IN ('upload','computer','autofill') AND expires_at>now()
              ORDER BY last_used_at DESC NULLS LAST, expires_at DESC LIMIT 50",
             &[&user],
         )
@@ -881,7 +919,8 @@ async fn phones(State(a): State<App>, h: HeaderMap) -> Reply {
         "connected_at": r.get::<_, i64>(1),
         "first_message_at": r.get::<_, Option<i64>>(2),
         "last_message_at": r.get::<_, Option<i64>>(3),
-        "kind": if r.get::<_, String>(4) == "computer" { "computer" } else { "phone" },
+        // pAutofill's session is listed as a computer named by its client, so older apps show it.
+        "kind": if r.get::<_, String>(4) == "upload" { "phone" } else { "computer" },
         "checked_in_at": r.get::<_, Option<i64>>(5),
         "expires_at": r.get::<_, Option<i64>>(6),
         "client": r.get::<_, Option<String>>(7),
@@ -899,7 +938,7 @@ async fn remove_phone(
     let db = a.pool.get().await.map_err(|_| DOWN)?;
     match db
         .execute(
-            "DELETE FROM sessions WHERE account_id=$1 AND scope IN ('upload','computer') AND substr(encode(digest,'hex'),1,16)=lower($2)",
+            "DELETE FROM sessions WHERE account_id=$1 AND scope IN ('upload','computer','autofill') AND substr(encode(digest,'hex'),1,16)=lower($2)",
             &[&user, &id],
         )
         .await
@@ -932,7 +971,7 @@ async fn erase(State(a): State<App>, h: HeaderMap) -> Result<StatusCode, Failure
         "DELETE FROM outbox WHERE account_id=$1",
         "DELETE FROM capture_health WHERE account_id=$1",
         "DELETE FROM browser_access WHERE account_id=$1",
-        "DELETE FROM sessions WHERE account_id=$1 AND (scope='upload' OR (scope='computer' AND client IS NOT NULL))",
+        "DELETE FROM sessions WHERE account_id=$1 AND (scope IN ('upload','autofill') OR (scope='computer' AND client IS NOT NULL))",
     ] {
         tx.execute(sql, &[&user]).await.map_err(|_| DOWN)?;
     }
@@ -1144,4 +1183,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await?;
     Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn ask(client: Option<&str>, never_expires: bool) -> ComputerRequest {
+        ComputerRequest {
+            client: client.map(str::to_owned),
+            never_expires,
+        }
+    }
+    #[test]
+    fn only_pautofill_gets_the_code_reading_scope() {
+        assert_eq!(app_scope(Some("pAutofill")), "autofill");
+        for client in [
+            None,
+            Some("pSMS for Mac"),
+            Some("pautofill"),
+            Some("pAutofill "),
+        ] {
+            assert_eq!(app_scope(client), "computer");
+        }
+    }
+    #[test]
+    fn pautofill_and_lasting_tokens_stay_on_the_owner_archive() {
+        assert!(!refused(&ask(Some("pAutofill"), false), false));
+        assert!(refused(&ask(Some("pAutofill"), false), true));
+        assert!(refused(&ask(Some("pAutofill"), true), false));
+        assert!(refused(&ask(Some("pSMS for Mac"), true), false));
+        assert!(!refused(&ask(Some("pSMS for Mac"), false), true));
+        assert!(!refused(&ask(None, true), false));
+        assert!(refused(&ask(None, true), true));
+    }
 }

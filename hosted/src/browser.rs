@@ -6,13 +6,16 @@ use axum::response::{
 };
 use tokio::sync::broadcast;
 
+/// The account whose codes a browser token or pAutofill's session may read.
 async fn account(app: &App, h: &HeaderMap) -> Result<i64, Failure> {
     app.pool
         .get()
         .await
         .map_err(|_| DOWN)?
         .query_opt(
-            "SELECT account_id FROM browser_access WHERE digest=$1 AND expires_at>now()",
+            "SELECT account_id FROM browser_access WHERE digest=$1 AND expires_at>now()
+             UNION ALL SELECT account_id FROM sessions WHERE digest=$1 AND scope='autofill' AND expires_at>now()
+             LIMIT 1",
             &[&bearer(h)?],
         )
         .await
