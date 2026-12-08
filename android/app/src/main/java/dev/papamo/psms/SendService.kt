@@ -112,8 +112,14 @@ class SendService : Service() {
                     }
                 }
                 401 -> {
-                    Pairing.dropped(this, setup)
-                    break
+                    // A server from before phones could send refuses the claim the same way a
+                    // server that disconnected this phone does. The check-in tells them apart.
+                    if (Api.post(setup, "${setup.base}/checkin", null).status == 401) {
+                        Pairing.dropped(this, setup)
+                        break
+                    }
+                    Status.sendNote(this, id, "This server is too old to send from a phone. Update pSMS on the server.")
+                    if (!pause(300_000L)) return
                 }
                 403 -> {
                     Status.sendNote(this, id, "This server no longer accepts this phone. Unpair it here, then scan a new code.")
