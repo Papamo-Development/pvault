@@ -4,13 +4,14 @@
 use crate::Archive;
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
 };
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 pub const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS outbox(
@@ -37,6 +38,23 @@ type Reply = Result<(StatusCode, Json<Value>), StatusCode>;
 
 fn can_send(archive: &Archive, headers: &HeaderMap) -> bool {
     archive.is_owner(headers) || archive.app_token(headers, "send")
+}
+/// Who delivers queued texts: the owner (pSMS for Mac) or the paired phone (pSMS for Android),
+/// which holds the upload credential and sends through its own SIM.
+fn sending_device(archive: &Archive, headers: &HeaderMap) -> bool {
+    headers
+        .get("authorization")
+        .is_some_and(|v| bool::from(archive.credential.as_bytes().ct_eq(v.as_bytes())))
+        || archive.is_owner(headers)
+}
+/// The longest a claim waits for work, short enough for proxies and tunnels to keep it open.
+const MAX_WAIT: u64 = 25;
+#[derive(Deserialize, Default)]
+struct Wait {
+    /// Seconds to wait for a text when none is queued, so a phone can hold one request open
+    /// instead of asking every few seconds.
+    #[serde(default)]
+    wait: u64,
 }
 
 #[derive(Deserialize)]
@@ -106,12 +124,34 @@ async fn status(State(archive): State<Archive>, headers: HeaderMap, Path(id): Pa
         .ok_or(StatusCode::NOT_FOUND)
 }
 
-/// A sending device takes the next queued messages. Only the archive owner can claim.
-async fn claim(State(archive): State<Archive>, headers: HeaderMap) -> Reply {
-    if !archive.is_owner(&headers) {
+/// A sending device takes the next queued messages: the owner or the paired phone. With
+/// `?wait=N` the call stays open for up to N seconds (25 at most) until a text is queued.
+async fn claim(
+    State(archive): State<Archive>,
+    headers: HeaderMap,
+    Query(Wait { wait }): Query<Wait>,
+) -> Reply {
+    if !sending_device(&archive, &headers) {
         return Err(StatusCode::UNAUTHORIZED);
     }
-    let items = archive
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(wait.min(MAX_WAIT));
+    let mut arrivals = archive.arrivals.subscribe();
+    loop {
+        arrivals.mark_unchanged();
+        let (items, newest) = take(&archive).await?;
+        // A scheduled text becomes due without an arrival, so look again every few seconds.
+        let again = (tokio::time::Instant::now() + std::time::Duration::from_secs(5)).min(deadline);
+        if !items.is_empty() || tokio::time::Instant::now() >= deadline {
+            return Ok((
+                StatusCode::OK,
+                Json(json!({"messages": items, "newest": newest})),
+            ));
+        }
+        let _ = tokio::time::timeout_at(again, arrivals.changed()).await;
+    }
+}
+async fn take(archive: &Archive) -> Result<(Vec<Value>, Option<i64>), StatusCode> {
+    archive
         .query(|db| {
             db.execute(
                 "UPDATE outbox SET status='queued', claimed_at=NULL WHERE status='sending' AND claimed_at < unixepoch() - ?1",
@@ -133,12 +173,7 @@ async fn claim(State(archive): State<Archive>, headers: HeaderMap) -> Reply {
                 Ok((items, newest))
             })
         })
-        .await?;
-    let (items, newest) = items;
-    Ok((
-        StatusCode::OK,
-        Json(json!({"messages": items, "newest": newest})),
-    ))
+        .await
 }
 
 #[derive(Deserialize)]
@@ -153,7 +188,7 @@ async fn result(
     Path(id): Path<Uuid>,
     Json(outcome): Json<Outcome>,
 ) -> Result<StatusCode, StatusCode> {
-    if !archive.is_owner(&headers) {
+    if !sending_device(&archive, &headers) {
         return Err(StatusCode::UNAUTHORIZED);
     }
     let sent = match outcome.status.as_str() {

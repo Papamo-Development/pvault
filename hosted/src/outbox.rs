@@ -4,7 +4,7 @@
 use crate::{App, DOWN, Failure, Reply, encryption, identity};
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
 };
 use serde::Deserialize;
@@ -101,8 +101,8 @@ pub async fn list(State(a): State<App>, h: HeaderMap) -> Reply {
         .map_err(|_| DOWN)?;
     let seen: Option<i64> = db
         .query_one(
-            "SELECT floor(extract(epoch FROM max(last_used_at)))::bigint FROM sessions
-             WHERE account_id=$1 AND scope='computer' AND expires_at>now()",
+            "SELECT floor(extract(epoch FROM max(CASE WHEN scope='computer' THEN last_used_at ELSE claimed_at END)))::bigint FROM sessions
+             WHERE account_id=$1 AND scope IN ('computer','upload') AND expires_at>now()",
             &[&user],
         )
         .await
@@ -114,14 +114,56 @@ pub async fn list(State(a): State<App>, h: HeaderMap) -> Reply {
         "send_at": r.get::<_, Option<i64>>(5),
     })).collect::<Vec<_>>(), "computer_seen_at": seen})))
 }
-pub async fn claim(State(a): State<App>, h: HeaderMap) -> Reply {
-    let user = identity(&a, &h, false).await?;
+/// The longest a claim waits for work, short enough for proxies to keep it open.
+const MAX_WAIT: u64 = 25;
+#[derive(Deserialize, Default)]
+pub struct Wait {
+    /// Seconds to wait for a text when none is queued, so a phone can hold one request open
+    /// instead of asking every few seconds.
+    #[serde(default)]
+    wait: u64,
+}
+/// A sending device takes the next queued texts: a computer (pSMS for Mac) or a paired phone
+/// (pSMS for Android), which sends through its own SIM. With `?wait=N` the call stays open for
+/// up to N seconds (25 at most) until a text is queued.
+pub async fn claim(State(a): State<App>, h: HeaderMap, Query(Wait { wait }): Query<Wait>) -> Reply {
+    let user = identity(&a, &h, true).await?;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(wait.min(MAX_WAIT));
+    let mut arrivals = a.arrivals.subscribe();
+    loop {
+        let found = take(&a, &h, user).await?;
+        let empty = found["messages"].as_array().is_none_or(|m| m.is_empty());
+        if !empty || tokio::time::Instant::now() >= deadline {
+            return Ok(Json(found));
+        }
+        // A scheduled text becomes due without an arrival, so look again every few seconds.
+        let again = (tokio::time::Instant::now() + std::time::Duration::from_secs(5)).min(deadline);
+        let _ = tokio::time::timeout_at(again, async {
+            loop {
+                match arrivals.recv().await {
+                    Ok(Some(account)) if account != user => continue,
+                    _ => break,
+                }
+            }
+        })
+        .await;
+    }
+}
+async fn take(a: &App, h: &HeaderMap, user: i64) -> Result<serde_json::Value, Failure> {
     let db = a.pool.get().await.map_err(|_| DOWN)?;
-    // The inbox shows when the sending Mac last checked in, so a waiting reply explains itself.
+    // The inbox shows when the sending device last checked in, so a waiting reply explains
+    // itself. A phone's `last_used_at` is its last stored message, so it has its own column.
     db.execute(
         "UPDATE sessions SET last_used_at=now() WHERE digest=$1 AND scope='computer'
            AND (last_used_at IS NULL OR last_used_at < now() - interval '1 minute')",
-        &[&crate::bearer(&h)?],
+        &[&crate::bearer(h)?],
+    )
+    .await
+    .map_err(|_| DOWN)?;
+    db.execute(
+        "UPDATE sessions SET claimed_at=now() WHERE digest=$1 AND scope='upload'
+           AND (claimed_at IS NULL OR claimed_at < now() - interval '1 minute')",
+        &[&crate::bearer(h)?],
     )
     .await
     .map_err(|_| DOWN)?;
@@ -152,9 +194,9 @@ pub async fn claim(State(a): State<App>, h: HeaderMap) -> Reply {
         .await
         .map_err(|_| DOWN)?
         .get(0);
-    Ok(Json(json!({"messages": rows.iter().map(|r| json!({
+    Ok(json!({"messages": rows.iter().map(|r| json!({
         "id": r.get::<_, String>(0), "envelope": r.get::<_, Option<String>>(1),
-    })).collect::<Vec<_>>(), "newest": newest})))
+    })).collect::<Vec<_>>(), "newest": newest}))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -168,7 +210,7 @@ pub async fn result(
     Path(id): Path<Uuid>,
     Json(o): Json<Outcome>,
 ) -> Result<StatusCode, Failure> {
-    let user = identity(&a, &h, false).await?;
+    let user = identity(&a, &h, true).await?;
     if !matches!(o.status.as_str(), "sent" | "failed") {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }

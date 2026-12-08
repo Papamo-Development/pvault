@@ -255,3 +255,6 @@ CREATE TABLE IF NOT EXISTS capture_health (
  missed_at timestamptz
 );
 GRANT SELECT,INSERT,UPDATE,DELETE ON capture_health TO psms_runtime;
+-- When a paired phone (pSMS for Android) last asked for queued texts. Its last_used_at is its
+-- last stored message, so sending has its own column.
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS claimed_at timestamptz;

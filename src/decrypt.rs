@@ -172,6 +172,19 @@ mod tests {
         ));
         assert!(!opens_none(other, &[] as &[serde_json::Value]));
     }
+    /// pSMS for Android seals with the same format. Its tests hold the same bytes
+    /// (`SealTest.kt` in the psms-android project), so a change on either side fails.
+    #[test]
+    fn android_uploads_open() {
+        let key = "0123456789abcdef0123456789abcdef";
+        let vector = "BwcHBwcHBwcHBwcHz6CEYmH2IVFv9g+9h0Z7WI+43QX0vBgrtzCNMfclUQclJZwNHE+7RAkYLsR2nKNvc6lSCd+dSpHAtdwm5w==";
+        let clear = r#"{"sender":"+15550100","body":"pSMS test one"}"#;
+        assert_eq!(seal(key, clear), vector);
+        assert_eq!(
+            open_message(key, vector).unwrap(),
+            ("+15550100".into(), "pSMS test one".into(), false)
+        );
+    }
     #[test]
     fn manual_shortcut_runs_read_as_setup_checks() {
         let key = "0123456789abcdef0123456789abcdef";

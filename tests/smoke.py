@@ -250,6 +250,25 @@ class ArchiveTest(unittest.TestCase):
                 self.assertEqual(self.request("POST",result,owner,{"status":"sent"})[0],204)
                 self.assertEqual(self.request("POST",result,owner,{"status":"sent"})[0],409)
                 self.assertEqual(self.request("GET","/outbox/"+queued["id"],owner)[1]["status"],"sent")
+                # A paired phone (pSMS for Android) claims and reports with its upload token.
+                # Its claim can wait: it returns as soon as a text is queued.
+                self.assertEqual(self.request("POST","/outbox/claim","x"*64)[0],401)
+                import threading
+                import time as clock
+                began = clock.time()
+                self.assertEqual(self.request("POST","/outbox/claim?wait=1",upload)[1]["messages"],[])
+                self.assertGreaterEqual(clock.time()-began,0.9)
+                held = {}
+                waiter = threading.Thread(target=lambda: held.update(got=self.request("POST","/outbox/claim?wait=4",upload)))
+                began = clock.time(); waiter.start(); clock.sleep(0.5)
+                phoned = self.request("POST","/outbox",owner,{"to":"+15550100","body":"From the phone"})[1]
+                waiter.join()
+                self.assertLess(clock.time()-began,3)
+                self.assertEqual(held["got"][1]["messages"],[{"id":phoned["id"],"to":"+15550100","body":"From the phone"}])
+                self.assertEqual(self.request("POST","/outbox/"+phoned["id"]+"/result",upload,{"status":"sent"})[0],204)
+                with sqlite3.connect(self.db) as db:
+                    db.execute("DELETE FROM outbox WHERE id=?",(phoned["id"],))
+                db.close()
                 # Scheduled texts wait in the queue until they are due.
                 import time as clock
                 later = self.request("POST","/outbox",owner,{"to":"+15550100","body":"Later","send_at":int(clock.time())+7200})[1]

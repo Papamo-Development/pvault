@@ -1,6 +1,6 @@
 # pSMS (Papamo SMS)
 
-pSMS is an open-source (AGPL-3.0), self-hosted message archive written in Rust. Its REST API accepts encrypted uploads. iPhone Shortcuts capture is available today, and Android capture is planned. Each recipient has a separate archive. Bundled SQLite works immediately. PostgreSQL, MySQL, MariaDB and SQL Server can host the authoritative archive in native tables. A sync webhook can write changes to a database of your choice through a compatible receiver.
+pSMS is an open-source (AGPL-3.0), self-hosted message archive written in Rust. Its REST API accepts encrypted uploads. iPhone capture uses Shortcuts. Android capture and sending use the native pSMS for Android app, in the `android` folder. Each recipient has a separate archive. Bundled SQLite works immediately. PostgreSQL, MySQL, MariaDB and SQL Server can host the authoritative archive in native tables. A sync webhook can write changes to a database of your choice through a compatible receiver.
 
 [Download pSMS](https://www.papamo.dev/sms) · [Setup guide, REST API and webhook contract](https://www.papamo.dev/docs/papamo-sms)
 
