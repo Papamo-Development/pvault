@@ -111,7 +111,11 @@ class SendService : Service() {
                         deliver(setup, items!!.getJSONObject(i))
                     }
                 }
-                401, 403 -> {
+                401 -> {
+                    Pairing.dropped(this, setup)
+                    break
+                }
+                403 -> {
                     Status.sendNote(this, id, "This server no longer accepts this phone. Unpair it here, then scan a new code.")
                     break
                 }

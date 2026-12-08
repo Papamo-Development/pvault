@@ -15,8 +15,8 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Sends queued uploads to each paired archive when there is a network, retrying with a growing
- * delay. It also copies texts sent from this phone and checks in once a day, so an inbox can
- * warn when a phone has stopped sending.
+ * delay. It also copies texts sent from this phone and checks in on each regular pass, so an
+ * inbox can warn when a phone has stopped sending.
  */
 class Uploader(context: Context, params: WorkerParameters) : Worker(context, params) {
     override fun doWork(): Result {
@@ -48,8 +48,12 @@ class Uploader(context: Context, params: WorkerParameters) : Worker(context, par
                         queue.remove(id, message)
                         Status.uploaded(context, id)
                     }
-                    // Unpaired from the inbox: keep the texts in case it is paired again.
-                    401, 403 -> {
+                    // Disconnected in the inbox: this phone forgets the server too.
+                    401 -> {
+                        Pairing.dropped(context, archive)
+                        return true
+                    }
+                    403 -> {
                         Status.problem(context, id, "This server no longer accepts this phone. Unpair it here, then scan a new code.")
                         return true
                     }
@@ -68,10 +72,12 @@ class Uploader(context: Context, params: WorkerParameters) : Worker(context, par
                 }
             }
         }
-        if (System.currentTimeMillis() - Status.lastCheckin(context, id) > 20 * 3600_000L &&
-            Api.post(archive, "${archive.base}/checkin", null).status == 204
-        ) {
-            Status.checkedIn(context, id)
+        // The check-in is also how a quiet phone learns that the inbox disconnected it.
+        if (System.currentTimeMillis() - Status.lastCheckin(context, id) > 25 * 60_000L) {
+            when (Api.post(archive, "${archive.base}/checkin", null).status) {
+                204 -> Status.checkedIn(context, id)
+                401 -> Pairing.dropped(context, archive)
+            }
         }
         return true
     }

@@ -9,19 +9,29 @@ object Api {
     class Reply(val status: Int, val body: JSONObject?)
 
     /** Returns the HTTP status and JSON body, or status 0 when the server could not be reached. */
-    fun post(setup: Setup, url: String, body: JSONObject?, readTimeoutMs: Int = 20_000): Reply {
+    fun post(setup: Setup, url: String, body: JSONObject?, readTimeoutMs: Int = 20_000): Reply =
+        call("POST", setup, url, body, readTimeoutMs)
+
+    /** Ends this phone's pairing on a server that keeps a list of phones. Others answer 404 or 405. */
+    fun unpair(setup: Setup): Reply = call("DELETE", setup, "${setup.base}/pair", null, 10_000)
+
+    private fun call(method: String, setup: Setup, url: String, body: JSONObject?, readTimeoutMs: Int): Reply {
         var connection: HttpURLConnection? = null
         return try {
             connection = (URL(url).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
+                requestMethod = method
                 connectTimeout = 15_000
                 readTimeout = readTimeoutMs
                 setRequestProperty("Authorization", "Bearer ${setup.token}")
-                setRequestProperty("Content-Type", "application/json")
-                doOutput = true
-                val bytes = (body?.toString() ?: "").toByteArray()
-                setFixedLengthStreamingMode(bytes.size)
-                outputStream.use { it.write(bytes) }
+                // Lets the inbox list this phone as an Android phone.
+                setRequestProperty("User-Agent", "pSMS-Android")
+                if (method == "POST") {
+                    setRequestProperty("Content-Type", "application/json")
+                    doOutput = true
+                    val bytes = (body?.toString() ?: "").toByteArray()
+                    setFixedLengthStreamingMode(bytes.size)
+                    outputStream.use { it.write(bytes) }
+                }
             }
             val status = connection.responseCode
             val text = (if (status < 400) connection.inputStream else connection.errorStream)

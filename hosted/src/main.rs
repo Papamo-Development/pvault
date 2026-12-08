@@ -385,8 +385,8 @@ async fn store(
     }
     tx.execute("INSERT INTO archived_messages(account_id,id,sender,body,contact_id,chat_id) VALUES($1,$2,$3,$4,$5,$6)",&[&user,&id,&m.sender,&m.body,&contact,&chat]).await.map_err(|_|DOWN)?;
     tx.execute(
-        "UPDATE sessions SET used_at=coalesce(used_at,now()), last_used_at=now() WHERE digest=$1 AND scope='upload'",
-        &[&bearer(&h)?],
+        "UPDATE sessions SET used_at=coalesce(used_at,now()), last_used_at=now(), client=coalesce($2,client) WHERE digest=$1 AND scope='upload'",
+        &[&bearer(&h)?, &device(&h)],
     )
     .await
     .map_err(|_| DOWN)?;
@@ -757,13 +757,45 @@ async fn list(State(a): State<App>, h: HeaderMap, Query(page): Query<Page>) -> R
     ))
 }
 /// A phone's daily check-in (pSMS Check-in on a Time of Day automation), with its upload token.
+/// Which kind of phone is uploading, read from what it says about itself, so Settings can
+/// tell an Android phone from an iPhone. pSMS for Android names itself; the iPhone shortcut
+/// uses Apple's networking.
+fn device(h: &HeaderMap) -> Option<&'static str> {
+    let agent = h.get(axum::http::header::USER_AGENT)?.to_str().ok()?;
+    if agent.contains("Android") {
+        Some("Android")
+    } else if ["CFNetwork", "Darwin", "iPhone"]
+        .iter()
+        .any(|mark| agent.contains(mark))
+    {
+        Some("iPhone")
+    } else {
+        None
+    }
+}
+/// A phone ends its own pairing, so unpairing in pSMS for Android also removes it from the
+/// inbox's list of phones.
+async fn unpair(State(a): State<App>, h: HeaderMap) -> Result<StatusCode, Failure> {
+    let db = a.pool.get().await.map_err(|_| DOWN)?;
+    match db
+        .execute(
+            "DELETE FROM sessions WHERE digest=$1 AND scope='upload'",
+            &[&bearer(&h)?],
+        )
+        .await
+        .map_err(|_| DOWN)?
+    {
+        0 => Err(DENIED),
+        _ => Ok(StatusCode::NO_CONTENT),
+    }
+}
 async fn checkin(State(a): State<App>, h: HeaderMap) -> Result<StatusCode, Failure> {
     let digest = bearer(&h)?;
     let db = a.pool.get().await.map_err(|_| DOWN)?;
     let found = db
         .execute(
-            "UPDATE sessions SET checked_in_at=now() WHERE digest=$1 AND scope='upload' AND expires_at>now()",
-            &[&digest],
+            "UPDATE sessions SET checked_in_at=now(), client=coalesce($2,client) WHERE digest=$1 AND scope='upload' AND expires_at>now()",
+            &[&digest, &device(&h)],
         )
         .await
         .map_err(|_| DOWN)?;
@@ -1032,7 +1064,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/webhooks/deliveries", get(webhooks::log))
         .route("/webhooks/deliveries/{id}/replay", post(webhooks::replay))
         .route("/admin/accounts/{id}/plan", put(plans::admin_assign))
-        .route("/pair", post(pair))
+        .route("/pair", post(pair).delete(unpair))
         .route("/computers", post(computer))
         .route("/outbox", get(outbox::list).post(outbox::queue))
         .route("/outbox/claim", post(outbox::claim))

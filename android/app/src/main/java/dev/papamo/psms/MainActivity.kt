@@ -1,5 +1,6 @@
 package dev.papamo.psms
 
+import kotlin.concurrent.thread
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
@@ -90,6 +91,11 @@ class MainActivity : Activity() {
         if (Setup.all(this).isNotEmpty()) {
             Uploader.schedule(this)
             if (granted(Manifest.permission.SEND_SMS)) SendService.sync(this)
+            // A server disconnected in the inbox disappears from the list here.
+            thread {
+                Pairing.verify(this)
+                runOnUiThread { if (!isFinishing && !isDestroyed) render() }
+            }
         }
     }
 
@@ -127,6 +133,7 @@ class MainActivity : Activity() {
     }
 
     private fun pair(setup: Setup) {
+        Pairing.clearNotice(this)
         Setup.add(this, setup)
         draft = ""
         pairingError = null
@@ -183,6 +190,7 @@ class MainActivity : Activity() {
         content = fresh
         val archives = Setup.all(this)
         text("pSMS", 28f, bold = true, top = 0)
+        Pairing.notice(this)?.let { warn(text(it, top = 20)) }
         if (archives.isEmpty()) {
             text("No servers paired yet", 20f, bold = true, top = 28)
             text(
@@ -358,12 +366,7 @@ class MainActivity : Activity() {
     }
 
     private fun unpair(id: String) {
-        Status.setSending(this, id, false)
-        Setup.remove(this, id)
-        Queue.get(this).clear(id)
-        Status.clear(this, id)
-        SendService.sync(this)
-        if (Setup.all(this).isEmpty()) Uploader.cancel(this)
+        Setup.find(this, id)?.let { Pairing.leave(this, it) }
         render()
     }
 
