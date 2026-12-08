@@ -909,6 +909,36 @@ async fn remove_phone(
         _ => Ok(StatusCode::NO_CONTENT),
     }
 }
+/// Starts the archive over for someone who lost the recovery kit: every message and everything
+/// sealed with the old key goes, and the phones and pSMS apps that hold that key are
+/// disconnected. Only the owner's own sign-in may do it, never an API key or a team member.
+async fn erase(State(a): State<App>, h: HeaderMap) -> Result<StatusCode, Failure> {
+    let mut db = a.pool.get().await.map_err(|_| DOWN)?;
+    let user: i64 = db
+        .query_opt(
+            "SELECT account_id FROM sessions WHERE digest=$1 AND scope='owner' AND expires_at>now()",
+            &[&bearer(&h)?],
+        )
+        .await
+        .map_err(|_| DOWN)?
+        .ok_or(DENIED)?
+        .get(0);
+    let tx = db.transaction().await.map_err(|_| DOWN)?;
+    for sql in [
+        // Attachments and reactions go with their messages.
+        "DELETE FROM archived_messages WHERE account_id=$1",
+        "DELETE FROM contact_cards WHERE account_id=$1",
+        "DELETE FROM chats WHERE account_id=$1",
+        "DELETE FROM outbox WHERE account_id=$1",
+        "DELETE FROM capture_health WHERE account_id=$1",
+        "DELETE FROM browser_access WHERE account_id=$1",
+        "DELETE FROM sessions WHERE account_id=$1 AND (scope='upload' OR (scope='computer' AND client IS NOT NULL))",
+    ] {
+        tx.execute(sql, &[&user]).await.map_err(|_| DOWN)?;
+    }
+    tx.commit().await.map_err(|_| DOWN)?;
+    Ok(StatusCode::NO_CONTENT)
+}
 #[derive(Deserialize)]
 struct ReadIds {
     ids: Vec<Uuid>,
@@ -1073,6 +1103,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/pair/seen", get(seen).post(mark_seen))
         .route("/pair/ready", post(mark_ready))
         .route("/phones", get(phones))
+        .route("/archive", delete(erase))
         .route("/checkin", post(checkin))
         .route("/health", get(health))
         .route("/health/missed", post(missed))
