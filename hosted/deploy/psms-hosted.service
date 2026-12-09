@@ -1,5 +1,5 @@
 [Unit]
-Description=pSMS hosted accounts API
+Description=pVault hosted accounts API
 After=network-online.target
 Wants=network-online.target
 [Service]

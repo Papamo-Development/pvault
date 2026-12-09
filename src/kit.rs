@@ -1,4 +1,4 @@
-//! Reads the archive key back out of a pSMS recovery kit PDF, so the archive can be unlocked by
+//! Reads the archive key back out of a pVault recovery kit PDF, so the archive can be unlocked by
 //! choosing the file instead of typing 12 words. Handles kits from this app (uncompressed
 //! "01    word" lines) and from the hosted inbox (compressed streams with each number and word
 //! drawn separately).
@@ -143,7 +143,7 @@ pub fn key_from_kit(pdf: &[u8]) -> Result<String, &'static str> {
         .iter()
         .find(|t| t.len() == 32 && !t.contains(' ') && t.is_ascii())
         .map(|t| t.to_string())
-        .ok_or("This file doesn't look like a pSMS recovery kit.")
+        .ok_or("This file doesn't look like a pVault recovery kit.")
 }
 
 #[cfg(test)]

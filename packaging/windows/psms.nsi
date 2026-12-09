@@ -23,12 +23,12 @@ UninstallIcon "..\..\assets\psms.ico"
 
 Function .onInit
   ${IfNot} ${RunningX64}
-    MessageBox MB_ICONSTOP "pSMS requires 64-bit Windows."
+    MessageBox MB_ICONSTOP "pVault requires 64-bit Windows."
     Abort
   ${EndIf}
 FunctionEnd
 
-Section "pSMS"
+Section "pVault"
   SetShellVarContext current
   SetOutPath "$INSTDIR"
   IfFileExists "$INSTDIR\psms.exe" 0 +2

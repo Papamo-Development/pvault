@@ -42,7 +42,7 @@ pub fn start(db: &Path, stop: PathBuf) -> Result<Tray, Box<dyn Error>> {
             menu.append_items(&[&open, &settings, &exit])?;
             Ok(TrayIconBuilder::new()
                 .with_menu(Box::new(menu))
-                .with_tooltip("pSMS · Papamo SMS")
+                .with_tooltip("pVault")
                 .with_icon(Icon::from_resource(1, Some((32, 32)))?)
                 .build()?)
         };
@@ -58,7 +58,7 @@ pub fn start(db: &Path, stop: PathBuf) -> Result<Tray, Box<dyn Error>> {
         MenuEvent::set_event_handler(Some(Arc::new(move |event| {
             if event.id == "exit" {
                 if let Err(e) = File::create(&stop) {
-                    eprintln!("Could not stop pSMS: {e}");
+                    eprintln!("Could not stop pVault: {e}");
                 }
                 return;
             }

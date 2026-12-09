@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=pSMS
+Name=pVault
 Comment=Open your encrypted message archive
 Exec=/usr/lib/psms/desktop-entry open
 TryExec=/usr/bin/psms

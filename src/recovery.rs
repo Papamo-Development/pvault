@@ -45,7 +45,7 @@ pub fn printable(entropy: &[u8; 16], authority: &str, username: Option<&str>) ->
         .rect(0., 734., 595., 108.)
         .fill_nonzero();
     c.set_fill_rgb(0.76, 0.95, 0.3);
-    text(&mut c, 44., 783., 28., "pSMS");
+    text(&mut c, 44., 783., 28., "pVault");
     text(&mut c, 382., 783., 13., "ARCHIVE RECOVERY KIT");
     c.set_fill_rgb(1., 1., 1.);
     text(&mut c, 45., 760., 11., "Papamo Software");
@@ -89,7 +89,7 @@ pub fn printable(entropy: &[u8; 16], authority: &str, username: Option<&str>) ->
         45.,
         196.,
         12.,
-        "Open your pSMS archive and enter the 12 words in the order shown.",
+        "Open your pVault archive and enter the 12 words in the order shown.",
     );
     text(
         &mut c,

@@ -27,14 +27,14 @@ pub fn phones(health: &Value) -> Vec<Phone> {
 pub fn warning(health: &Value, now: i64) -> Option<(String, String)> {
     let phones = phones(health);
     let newest_text = phones.iter().filter_map(|p| p.last_message_at).max();
-    let fix = "On your iPhone, open Shortcuts → Automation, turn pSMS Capture back on and set it to Run Immediately.".to_string();
+    let fix = "On your iPhone, open Shortcuts → Automation, turn pVault Capture back on and set it to Run Immediately.".to_string();
     // 1. The Mac saw a text that no phone sent afterwards.
     if let Some(missed) = health["missed_at"].as_i64()
         && newest_text.is_none_or(|t| t < missed)
     {
         return Some((
-            "Your iPhone stopped sending texts to pSMS".into(),
-            format!("A text reached this Mac but not pSMS. {fix}"),
+            "Your iPhone stopped sending texts to pVault".into(),
+            format!("A text reached this Mac but not pVault. {fix}"),
         ));
     }
     // 2. A phone that checks in daily missed its check-in.

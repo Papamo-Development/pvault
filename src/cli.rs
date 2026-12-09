@@ -5,7 +5,7 @@ use std::{net::SocketAddr, path::PathBuf};
 #[command(
     name = "psms",
     version,
-    about = "pSMS (Papamo SMS) — a private archive for encrypted phone messages",
+    about = "pVault — a private archive for encrypted phone messages",
     after_help = "Quick start: psms init\nManage the background service: psms status | psms stop\nRemote access: psms tunnel --help"
 )]
 pub struct Cli {

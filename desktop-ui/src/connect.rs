@@ -182,7 +182,7 @@ impl Dashboard {
                 .child(button("papamo-login", if self.form.signing_in {"Waiting for sign-in…"} else {"Sign in with Papamo"})
                     .icon(IconName::Globe).primary().disabled(self.form.signing_in || self.form.busy)
                     .on_click(cx.listener(|s, _, window, cx| s.sign_in(window, cx))))
-                .child(self.caption("Sign in through your browser to return to pSMS."))
+                .child(self.caption("Sign in through your browser to return to pVault."))
         };
         let signed = self.form.account.is_some();
         div().v_flex().gap_3().child(hosted).child(
@@ -205,7 +205,7 @@ impl Dashboard {
     pub fn database_view(&self, cx: &mut Context<Self>) -> Div {
         let mut choices = div().v_flex().gap_3();
         if let Some(account) = &self.form.account {
-            // Someone who already set up pSMS online, or already keeps texts on this computer, chooses
+            // Someone who already set up pVault online, or already keeps texts on this computer, chooses
             // which one this app shows, so nothing is set up twice.
             let online = account.used;
             let here: i64 = self
@@ -220,7 +220,7 @@ impl Dashboard {
                     ),
                 ),
                 (true, false) => (
-                    "You already set up pSMS online".to_string(),
+                    "You already set up pVault online".to_string(),
                     format!(
                         "Your papamo.dev inbox has {online} messages. Keep using it here, or start a separate archive on {THIS_COMPUTER}."
                     ),
@@ -549,14 +549,14 @@ impl Dashboard {
                         .child(self.caption("Cloudflare DNS zone"))
                         .child(Input::new(&self.form.zone));
                 }
-                form=form.child(self.caption("Sign in once with cloudflared installed. pSMS creates the named tunnel and registers the hostname in your zone.")).child(button("cf-login","Sign in to Cloudflare").on_click(cx.listener(|s,_,_,cx|{
+                form=form.child(self.caption("Sign in once with cloudflared installed. pVault creates the named tunnel and registers the hostname in your zone.")).child(button("cf-login","Sign in to Cloudflare").on_click(cx.listener(|s,_,_,cx|{
                     let mut cmd=std::process::Command::new("cloudflared");
                     #[cfg(windows)]{use std::os::windows::process::CommandExt;cmd.creation_flags(0x08000000);}
                     s.notice=if cmd.args(["tunnel","login"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok(){"Complete Cloudflare authorization in your browser, then connect.".into()}else{"Install cloudflared and ensure it is on PATH.".into()};cx.notify()
                 })));
             }
             "ngrok" => {
-                form=form.child(self.caption("ngrok authtoken")).child(Input::new(&self.form.credential)).child(self.caption("A chosen .ngrok.app name requires a suitable plan. With the suggested computer name, pSMS can use your account’s assigned domain instead.")).child(button("ngrok-account","Get authtoken").ghost().on_click(|_,_,cx|cx.open_url("https://dashboard.ngrok.com/get-started/your-authtoken")));
+                form=form.child(self.caption("ngrok authtoken")).child(Input::new(&self.form.credential)).child(self.caption("A chosen .ngrok.app name requires a suitable plan. With the suggested computer name, pVault can use your account’s assigned domain instead.")).child(button("ngrok-account","Get authtoken").ghost().on_click(|_,_,cx|cx.open_url("https://dashboard.ngrok.com/get-started/your-authtoken")));
             }
             _ => {
                 form =
@@ -626,7 +626,7 @@ impl Dashboard {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let io = |_: std::io::Error| "Could not start the pSMS CLI.".to_string();
+                    let io = |_: std::io::Error| "Could not start the pVault CLI.".to_string();
                     let mut cmd = setup::cli(&path).map_err(io)?;
                     cmd.args([
                         "tunnel",
@@ -658,7 +658,7 @@ impl Dashboard {
                         .trim()
                         .to_owned();
                     let folder =
-                        path.with_file_name(format!("pSMS-pairing-{}", uuid::Uuid::new_v4()));
+                        path.with_file_name(format!("pVault-pairing-{}", uuid::Uuid::new_v4()));
                     let out = setup::cli(&path)
                         .map_err(io)?
                         .args(["onboard", "--endpoint", &endpoint, "--output"])

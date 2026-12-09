@@ -123,8 +123,8 @@ pub struct Wait {
     #[serde(default)]
     wait: u64,
 }
-/// A sending device takes the next queued texts: a computer (pSMS for Mac) or a paired phone
-/// (pSMS for Android), which sends through its own SIM. With `?wait=N` the call stays open for
+/// A sending device takes the next queued texts: a computer (pVault for Mac) or a paired phone
+/// (pVault for Android), which sends through its own SIM. With `?wait=N` the call stays open for
 /// up to N seconds (25 at most) until a text is queued.
 pub async fn claim(State(a): State<App>, h: HeaderMap, Query(Wait { wait }): Query<Wait>) -> Reply {
     let user = identity(&a, &h, true).await?;

@@ -97,12 +97,12 @@ impl Attempt {
                         let (status, text) = if sent {
                             (
                                 StatusCode::OK,
-                                "Return to pSMS to continue. You can close this tab.",
+                                "Return to pVault to continue. You can close this tab.",
                             )
                         } else {
                             (
                                 StatusCode::BAD_REQUEST,
-                                "Invalid sign-in request. Start again in pSMS.",
+                                "Invalid sign-in request. Start again in pVault.",
                             )
                         };
                         (

@@ -42,7 +42,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 const INK: u32 = 0x20232b;
 const MUTED: u32 = 0x586373;
 const BLUE: u32 = 0x2366c9;
-/// What the interface calls the computer pSMS runs on.
+/// What the interface calls the computer pVault runs on.
 pub(crate) const THIS_COMPUTER: &str = if cfg!(target_os = "macos") {
     "this Mac"
 } else if cfg!(windows) {
@@ -57,7 +57,7 @@ pub(crate) const THIS_COMPUTER_CAP: &str = if cfg!(target_os = "macos") {
 } else {
     "This computer"
 };
-/// Replies send through Messages, so only pSMS for Mac offers them.
+/// Replies send through Messages, so only pVault for Mac offers them.
 pub(crate) const READ_OR_REPLY: &str = if replies::SUPPORTED {
     "read and reply"
 } else {
@@ -129,7 +129,7 @@ struct Dashboard {
     /// Photos from Messages, opened once and kept for this session; `None` while loading
     /// or when one could not be opened.
     photos: std::cell::RefCell<Photos>,
-    /// pSMS Autofill requests already shown, so each asks once.
+    /// pAutofill requests already shown, so each asks once.
     autofill_asked: std::collections::HashSet<String>,
     /// The inbox's `/health`: whether the iPhone is still sending, and a warning closed for now.
     phone_health: Option<serde_json::Value>,
@@ -210,7 +210,7 @@ fn button(id: &'static str, label: &'static str) -> Button {
     b.icon(icon)
 }
 impl Dashboard {
-    /// Installs the downloaded update and restarts pSMS.
+    /// Installs the downloaded update and restarts pVault.
     fn apply_update(&mut self, cx: &mut Context<Self>) {
         let Some(selected) = self.update.clone() else {
             return;
@@ -279,7 +279,7 @@ impl Dashboard {
                     }
                     Ok(v) => {
                         s.update_status = format!(
-                            "Version {v} is ready. Restart now or reopen pSMS to apply it."
+                            "Version {v} is ready. Restart now or reopen pVault to apply it."
                         );
                         s.update = Some(v);
                         if s.auto_update {
@@ -327,7 +327,7 @@ impl Dashboard {
 
     /// The next batch of senders to match with this Mac's Contacts: everyone every 30 minutes,
     /// and anyone new in between.
-    /// Shows a waiting pSMS Autofill request: Allow hands that browser a token and the key.
+    /// Shows a waiting pAutofill request: Allow hands that browser a token and the key.
     fn ask_autofill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.external {
             return;
@@ -355,13 +355,13 @@ impl Dashboard {
         window.activate_window();
         cx.activate(true);
         let body = format!(
-            "pSMS Autofill in {browser} wants to read verification codes from your texts. Allow it only if you just clicked Connect in the extension."
+            "pAutofill in {browser} wants to read verification codes from your texts. Allow it only if you just clicked Connect in the extension."
         );
         window.open_dialog(cx, move |dialog, _, _| {
             let (allow, deny) = (me.clone(), me.clone());
             let (yes, no) = (id.clone(), id.clone());
             dialog
-                .title("Connect pSMS Autofill?")
+                .title("Connect pAutofill?")
                 .w(px(500.))
                 .child(div().v_flex().gap_3().child(body.clone()))
                 .footer(
@@ -404,9 +404,9 @@ impl Dashboard {
                         .ok_or_else(|| "papamo.dev didn't issue a browser token.".to_string())
                 }),
             (None, Some(key), Some(api)) => app_tokens::issue(&self.db, "browser", Some(7))
-                .map(|t| serde_json::json!({"token": t, "key": key, "server": api.base(), "username": "pSMS on this computer"}))
+                .map(|t| serde_json::json!({"token": t, "key": key, "server": api.base(), "username": "pVault on this computer"}))
                 .map_err(|_| "Could not create a browser token.".to_string()),
-            (None, None, _) => Err("Unlock pSMS first, then choose Connect in the extension again.".into()),
+            (None, None, _) => Err("Unlock pVault first, then choose Connect in the extension again.".into()),
             (None, Some(_), None) => Err("Start the archive service, then choose Connect in the extension again.".into()),
         };
         match grant {
@@ -415,7 +415,7 @@ impl Dashboard {
                     "UPDATE autofill_requests SET status='approved', grant=?1 WHERE id=?2",
                     rusqlite::params![grant.to_string(), id],
                 );
-                self.notice = "pSMS Autofill is connected in your browser.".into();
+                self.notice = "pAutofill is connected in your browser.".into();
             }
             Err(e) => {
                 let _ = self.db.execute(
@@ -495,7 +495,7 @@ impl Dashboard {
                         })
                         .collect();
                     let path = dir.join(if safe.is_empty() {
-                        "pSMS file".into()
+                        "pVault file".into()
                     } else {
                         safe
                     });
@@ -659,7 +659,7 @@ impl Dashboard {
             Err(_) => self.notice = "Could not read this archive. Refresh to try again.".into(),
         }
     }
-    /// Notifies once for each text that arrives while pSMS is open. The first look at an
+    /// Notifies once for each text that arrives while pVault is open. The first look at an
     /// inbox only records what is already there.
     fn announce_new(&mut self) {
         // Wait for a loaded inbox, so the first page isn't mistaken for new texts.
@@ -715,7 +715,7 @@ impl Dashboard {
             } else if !alerts || cfg!(target_os = "macos") {
                 // On a Mac, Messages already notifies for every text.
             } else if locked {
-                otp::alert(&id, "New text", "Unlock pSMS to read it.", None);
+                otp::alert(&id, "New text", "Unlock pVault to read it.", None);
             } else {
                 let body: String = text.chars().take(180).collect();
                 otp::alert(&id, &name, &body, photo.as_ref());
@@ -1213,7 +1213,7 @@ impl Dashboard {
         }
         cx.notify();
     }
-    /// Queues the typed reply to send later, like BlueBubbles' scheduled messages. pSMS for Mac
+    /// Queues the typed reply to send later, like BlueBubbles' scheduled messages. pVault for Mac
     /// sends it from the outbox when it is due, even if this window is closed.
     fn schedule_reply(&mut self, at: i64, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.reply.read(cx).value().trim().to_string();
@@ -1368,7 +1368,7 @@ impl Dashboard {
             return;
         };
         let folder = dirs_downloads();
-        let target = cx.prompt_for_new_path(&folder, Some("pSMS-Recovery-Kit.pdf"));
+        let target = cx.prompt_for_new_path(&folder, Some("pVault-Recovery-Kit.pdf"));
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(path))) = target.await else {
                 return;
@@ -2151,7 +2151,7 @@ impl Dashboard {
                             .is_some_and(|(_, d)| d["identifier"].is_string()))
             });
         let hint = if !replies::SUPPORTED {
-            "Replies need pSMS for Mac, which sends through the Messages app."
+            "Replies need pVault for Mac, which sends through the Messages app."
         } else if self.session_key.is_none() {
             "Unlock the archive to reply."
         } else {
@@ -2355,7 +2355,7 @@ impl Render for Dashboard {
                     .px_4()
                     .py_2()
                     .items_center()
-                    .child(format!("pSMS {version} is ready to install."))
+                    .child(format!("pVault {version} is ready to install."))
                     .child(
                         button("apply-update", "Restart to update")
                             .disabled(self.updating)
@@ -2405,7 +2405,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         s.push(ext);
         PathBuf::from(s)
     };
-    // One pSMS window per archive. A second launch asks the running one to come forward
+    // One pVault window per archive. A second launch asks the running one to come forward
     // (and open Settings if that's what was asked for), then quits.
     let show_request = suffix(".window.show");
     let instance = std::fs::File::create(suffix(".window.lock"))?;
@@ -2510,7 +2510,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size, cx))),
                     titlebar: Some(TitlebarOptions {
-                        title: Some("pSMS · Papamo SMS".into()),
+                        title: Some("pVault".into()),
                         ..Default::default()
                     }),
                     ..Default::default()
@@ -2577,7 +2577,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         cx.spawn_in(window, async move |this, cx| {
                             loop {
                                 cx.background_executor().timer(Duration::from_millis(700)).await;
-                                // pSMS Autofill asking to connect: ask the person here.
+                                // pAutofill asking to connect: ask the person here.
                                 if this.update_in(cx, |s, window, cx| s.ask_autofill(window, cx)).is_err() {
                                     break;
                                 }
@@ -2714,12 +2714,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         .spawn(async move {
                                             let db = Connection::open(&settings).map_err(|_| "Could not open settings.".to_string())?;
                                             let stored = mac_messages::sync(&db, &key, &inbox)?;
-                                            // Texts that reached this Mac but not pSMS: the iPhone automation may be off.
+                                            // Texts that reached this Mac but not pVault: the iPhone automation may be off.
                                             if mac_messages::check_capture(&db, &key, &inbox).unwrap_or(0) > 0 {
                                                 otp::alert(
                                                     "capture-missed",
-                                                    "Your iPhone stopped sending texts to pSMS",
-                                                    "A text reached this Mac but not pSMS. On your iPhone, open Shortcuts → Automation and turn pSMS Capture back on, set to Run Immediately.",
+                                                    "Your iPhone stopped sending texts to pVault",
+                                                    "A text reached this Mac but not pVault. On your iPhone, open Shortcuts → Automation and turn pVault Capture back on, set to Run Immediately.",
                                                     None,
                                                 );
                                             }
@@ -2881,7 +2881,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     })
                 },
             )
-            .expect("could not create the native pSMS window");
+            .expect("could not create the native pVault window");
             cx.activate(true);
         });
     Ok(())

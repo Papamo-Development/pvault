@@ -413,7 +413,7 @@ impl Inbox {
         Ok(json!({"id": id, "reset": true}).to_string())
     }
     #[tool(
-        description = "Queue a text message to a phone number, email, or a group chat's send_to from list_chats. pSMS for Mac sends it through Messages, at send_at or after delay_minutes when given, and keeps the sent copy in the archive. Returns an outbox ID; check it with outbox_status. Only send what the user asked you to send."
+        description = "Queue a text message to a phone number, email, or a group chat's send_to from list_chats. pVault for Mac sends it through Messages, at send_at or after delay_minutes when given, and keeps the sent copy in the archive. Returns an outbox ID; check it with outbox_status. Only send what the user asked you to send."
     )]
     async fn send_message(&self, Parameters(q): Parameters<Outgoing>) -> Result<String, String> {
         Ok(self
@@ -429,7 +429,7 @@ impl Inbox {
             .to_string())
     }
     #[tool(
-        description = "List conversations from pSMS for Mac: group chats with their titles and members. Use a chat's id with search_messages' chat filter, and its send_to with send_message to reply in that group."
+        description = "List conversations from pVault for Mac: group chats with their titles and members. Use a chat's id with search_messages' chat filter, and its send_to with send_message to reply in that group."
     )]
     async fn list_chats(&self) -> Result<String, String> {
         let key = self.key()?;
@@ -469,7 +469,7 @@ impl Inbox {
         Ok(json!({"saved": path, "bytes": bytes.len()}).to_string())
     }
     #[tool(
-        description = "Check whether the user's iPhone is still sending texts to pSMS: its last text, daily check-in, any text pSMS for Mac saw that the phone never sent, and a warning with how to fix it when iOS seems to have turned the automation off."
+        description = "Check whether the user's iPhone is still sending texts to pVault: its last text, daily check-in, any text pVault for Mac saw that the phone never sent, and a warning with how to fix it when iOS seems to have turned the automation off."
     )]
     async fn phone_health(&self) -> Result<String, String> {
         let mut health = self.get("/health", &[]).await?;

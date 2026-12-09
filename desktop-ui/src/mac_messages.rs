@@ -1,4 +1,4 @@
-//! Messages on this Mac, read the way BlueBubbles reads them: pSMS watches the Messages
+//! Messages on this Mac, read the way BlueBubbles reads them: pVault watches the Messages
 //! database (`~/Library/Messages/chat.db`, which needs Full Disk Access) for new rows and stores
 //! each one sealed in the archive. That brings what the iPhone Shortcut can't see: photos and
 //! other files, group chats and their members, texts you sent from your phone, tapback
@@ -30,7 +30,7 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS desktop_mac_messages(id INTEGER
 CREATE TABLE IF NOT EXISTS desktop_mac_chats(chat_id TEXT PRIMARY KEY, digest TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS desktop_mac_edits(id INTEGER PRIMARY KEY CHECK(id=1), after INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS desktop_capture_watch(guid TEXT PRIMARY KEY, party TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL, resolved INTEGER NOT NULL DEFAULT 0, reported INTEGER NOT NULL DEFAULT 0)";
-/// How long the iPhone Shortcut gets to send a text the Mac already has before pSMS warns.
+/// How long the iPhone Shortcut gets to send a text the Mac already has before pVault warns.
 pub const CAPTURE_GRACE_SECS: i64 = 600;
 /// The largest file copied, before sealing; larger ones are listed but not copied.
 pub const MAX_FILE: usize = 1_500_000;
@@ -100,7 +100,7 @@ pub fn set_mode(db: &Connection, mode: Mode) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 pub fn access_hint() -> String {
-    "pSMS needs Full Disk Access to read Messages. Open System Settings → Privacy & Security → Full Disk Access, turn on pSMS, then try again.".into()
+    "pVault needs Full Disk Access to read Messages. Open System Settings → Privacy & Security → Full Disk Access, turn on pVault, then try again.".into()
 }
 
 pub fn chat_db_path() -> Option<PathBuf> {
@@ -498,7 +498,7 @@ pub fn chat_id(chat_guid: &str, key: &str) -> String {
     )[..32]
         .to_string()
 }
-/// A chat's sealed details: what clients show, and what pSMS for Mac sends to.
+/// A chat's sealed details: what clients show, and what pVault for Mac sends to.
 pub fn chat_record(item: &Item) -> Value {
     json!({
         "title": if item.group { group_title(item) } else { item.chat_identifier.clone() },
@@ -715,7 +715,7 @@ fn same_party(a: &str, b: &str) -> bool {
     }
 }
 
-/// A copy of this row that came another way, such as the iPhone Shortcut or a reply pSMS
+/// A copy of this row that came another way, such as the iPhone Shortcut or a reply pVault
 /// sent: (its archive ID, whether it is your own message).
 fn duplicate(recent: &[(String, Value, i64)], item: &Item) -> Option<(String, bool)> {
     if item.text.is_empty() || item.group {
@@ -863,7 +863,7 @@ pub fn sync(db: &Connection, key: &str, inbox: &Inbox) -> Result<usize, String> 
         }
         let dup = duplicate(&recent, &item);
         if let Some((_, true)) = dup {
-            // pSMS already stored this reply when it sent it.
+            // pVault already stored this reply when it sent it.
             last = item.rowid;
             continue;
         }
@@ -914,7 +914,7 @@ pub fn sync(db: &Connection, key: &str, inbox: &Inbox) -> Result<usize, String> 
 mod tests {
     use super::*;
 
-    /// A Messages database with the columns pSMS reads, like BlueBubbles' test fixtures.
+    /// A Messages database with the columns pVault reads, like BlueBubbles' test fixtures.
     pub fn fixture(path: &Path) -> Connection {
         let db = Connection::open(path).unwrap();
         db.execute_batch(

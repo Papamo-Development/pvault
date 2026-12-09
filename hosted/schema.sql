@@ -74,7 +74,7 @@ ALTER TABLE plans ADD COLUMN IF NOT EXISTS max_phones integer CHECK (max_phones 
 ALTER TABLE plans ADD COLUMN IF NOT EXISTS replies boolean NOT NULL DEFAULT true;
 ALTER TABLE plans ADD COLUMN IF NOT EXISTS autofill boolean NOT NULL DEFAULT true;
 ALTER TABLE plans ADD COLUMN IF NOT EXISTS sort integer NOT NULL DEFAULT 0;
-UPDATE plans SET sort=0, max_phones=3, perks=ARRAY['Your latest 100 encrypted messages; the oldest unstarred ones make room for new texts','Up to 3 phones','Reply from anywhere with pSMS for Mac','Contact cards, read status and stars','Browser autofill for one-time codes','100 API calls every 30 minutes'] WHERE id='free' AND perks='{}';
+UPDATE plans SET sort=0, max_phones=3, perks=ARRAY['Your latest 100 encrypted messages; the oldest unstarred ones make room for new texts','Up to 3 phones','Reply from anywhere with pVault for Mac','Contact cards, read status and stars','Browser autofill for one-time codes','100 API calls every 30 minutes'] WHERE id='free' AND perks='{}';
 UPDATE plans SET sort=1, monthly_price_cents=300, price_label='Coming soon', perks=ARRAY['Unlimited messages, kept until you delete them','Unlimited phones and Macs','Unlimited API calls','Webhooks when a text arrives','Everything in Free'] WHERE id='plus' AND perks='{}';
 UPDATE plans SET sort=2, price_label='Contact us', perks=ARRAY['Everything in Plus','Team inboxes for shared numbers','Custom retention and data residency','Priority support'] WHERE id='enterprise' AND perks='{}';
 -- Plus features for self-hosted archives and teams.
@@ -149,7 +149,7 @@ GRANT SELECT,INSERT,UPDATE,DELETE ON browser_access TO psms_runtime;
 ALTER TABLE sessions DROP CONSTRAINT IF EXISTS sessions_scope_check;
 -- 'autofill' is pAutofill's year-long session: it reads recent one-time codes and nothing else.
 ALTER TABLE sessions ADD CONSTRAINT sessions_scope_check CHECK (scope IN ('owner','upload','computer','autofill'));
--- Texts queued in an inbox for pSMS for Mac (or another sending device), sealed with the
+-- Texts queued in an inbox for pVault for Mac (or another sending device), sealed with the
 -- archive key. The envelope is dropped once the device reports the text sent.
 CREATE TABLE IF NOT EXISTS outbox (
  id text NOT NULL, account_id bigint NOT NULL REFERENCES accounts ON DELETE CASCADE,
@@ -202,13 +202,13 @@ END $$;
 DROP TRIGGER IF EXISTS archived_messages_webhooks ON archived_messages;
 CREATE TRIGGER archived_messages_webhooks AFTER INSERT ON archived_messages
  FOR EACH ROW EXECUTE FUNCTION queue_hosted_webhooks();
--- Cards sent before the fixed pSMS shortcut (27 Nov 2026) may lack the name and photo; ask
+-- Cards sent before the fixed pVault shortcut (27 Nov 2026) may lack the name and photo; ask
 -- phones for them again. Re-running changes nothing new.
 UPDATE contact_cards SET phone_updated_at = NULL
  WHERE phone_updated_at < '2026-11-27 09:00:00+00';
 COMMIT;
 -- Photos and other files that came with a text, sealed with the archive key like the message.
--- pSMS for Mac uploads them after their message; they are deleted with it.
+-- pVault for Mac uploads them after their message; they are deleted with it.
 CREATE TABLE IF NOT EXISTS message_attachments (
  account_id bigint NOT NULL, message_id text NOT NULL,
  idx smallint NOT NULL CHECK (idx BETWEEN 0 AND 9),
@@ -236,18 +236,18 @@ CREATE TABLE IF NOT EXISTS message_reactions (
 );
 CREATE INDEX IF NOT EXISTS message_reactions_message ON message_reactions(account_id,message_id);
 GRANT SELECT,INSERT,UPDATE,DELETE ON message_reactions TO psms_runtime;
--- Scheduled texts: pSMS for Mac claims a queued text only once it is due.
+-- Scheduled texts: pVault for Mac claims a queued text only once it is due.
 ALTER TABLE outbox ADD COLUMN IF NOT EXISTS send_at timestamptz;
--- Which app a computer token belongs to. pSMS's own apps (pSMS for Mac, self-hosted Plus sync)
+-- Which app a computer token belongs to. pVault's own apps (pVault for Mac, self-hosted Plus sync)
 -- name themselves and aren't rate-limited; only tokens for the public API are. Tokens made
--- before this column existed all came from pSMS for Mac.
+-- before this column existed all came from pVault for Mac.
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='sessions' AND column_name='client') THEN
     ALTER TABLE sessions ADD COLUMN client text;
-    UPDATE sessions SET client='pSMS for Mac' WHERE scope='computer';
+    UPDATE sessions SET client='pVault for Mac' WHERE scope='computer';
   END IF;
 END $$;
--- Is the phone still sending? Its daily check-in, and when pSMS for Mac last saw a text in
+-- Is the phone still sending? Its daily check-in, and when pVault for Mac last saw a text in
 -- Messages that the phone never sent.
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS checked_in_at timestamptz;
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS issued_at timestamptz;
@@ -256,6 +256,6 @@ CREATE TABLE IF NOT EXISTS capture_health (
  missed_at timestamptz
 );
 GRANT SELECT,INSERT,UPDATE,DELETE ON capture_health TO psms_runtime;
--- When a paired phone (pSMS for Android) last asked for queued texts. Its last_used_at is its
+-- When a paired phone (pVault for Android) last asked for queued texts. Its last_used_at is its
 -- last stored message, so sending has its own column.
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS claimed_at timestamptz;

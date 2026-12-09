@@ -1,5 +1,5 @@
-//! Opening pSMS when you sign in to the computer, which is off until you turn it on. A login
-//! launch passes `--at-login`, so pSMS checks for an update straight away and installs it, and
+//! Opening pVault when you sign in to the computer, which is off until you turn it on. A login
+//! launch passes `--at-login`, so pVault checks for an update straight away and installs it, and
 //! new texts notify without anyone opening the app.
 
 use std::path::PathBuf;
@@ -14,7 +14,7 @@ pub fn launched_at_login() -> bool {
 }
 
 fn app() -> Result<PathBuf, &'static str> {
-    std::env::current_exe().map_err(|_| "Could not find the pSMS app.")
+    std::env::current_exe().map_err(|_| "Could not find the pVault app.")
 }
 
 #[cfg(target_os = "macos")]
@@ -132,7 +132,7 @@ pub fn set(on: bool) -> Result<(), &'static str> {
     }
     let app = app()?.to_string_lossy().replace('"', "\\\"");
     let desktop = format!(
-        "[Desktop Entry]\nType=Application\nName=pSMS\nComment=Your encrypted SMS inbox\nExec=\"{app}\" {ARG}\nIcon=psms\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
+        "[Desktop Entry]\nType=Application\nName=pVault\nComment=Your encrypted SMS inbox\nExec=\"{app}\" {ARG}\nIcon=psms\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
     );
     std::fs::create_dir_all(entry.parent().ok_or("Could not open autostart.")?)
         .and_then(|_| std::fs::write(&entry, desktop))

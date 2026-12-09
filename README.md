@@ -1,8 +1,8 @@
-# pSMS (Papamo SMS)
+# pVault
 
-pSMS is an open-source (AGPL-3.0), self-hosted message archive written in Rust. Its REST API accepts encrypted uploads. iPhone capture uses Shortcuts. Android capture and sending use the native pSMS for Android app, in the `android` folder. Each recipient has a separate archive. Bundled SQLite works immediately. PostgreSQL, MySQL, MariaDB and SQL Server can host the authoritative archive in native tables. A sync webhook can write changes to a database of your choice through a compatible receiver.
+pVault is an open-source (AGPL-3.0), self-hosted message archive written in Rust. Its REST API accepts encrypted uploads. iPhone capture uses Shortcuts. Android capture and sending use the native pVault for Android app, in the `android` folder. Each recipient has a separate archive. Bundled SQLite works immediately. PostgreSQL, MySQL, MariaDB and SQL Server can host the authoritative archive in native tables. A sync webhook can write changes to a database of your choice through a compatible receiver.
 
-[Download pSMS](https://www.papamo.dev/sms) · [Setup guide, REST API and webhook contract](https://www.papamo.dev/docs/papamo-sms)
+[Download pVault](https://www.papamo.dev/sms) · [Setup guide, REST API and webhook contract](https://www.papamo.dev/docs/papamo-sms)
 
 ## Run
 
@@ -48,9 +48,9 @@ Run `psms desktop` for the native inbox. Owner and upload tokens are generated i
 
 ### Automatic phone connection
 
-Opening **Connect a phone** checks for an existing public hostname. This requests the outward-facing IP from Cloudflare, looks up its reverse DNS record and verifies forward DNS and an HTTPS challenge from this pSMS instance. A working public hostname becomes the default. A domain with no reverse DNS association can still be entered under **Use custom domain**.
+Opening **Connect a phone** checks for an existing public hostname. This requests the outward-facing IP from Cloudflare, looks up its reverse DNS record and verifies forward DNS and an HTTPS challenge from this pVault instance. A working public hostname becomes the default. A domain with no reverse DNS association can still be entered under **Use custom domain**.
 
-The fallback is a named tunnel with an editable suggestion derived from the computer name. ngrok is built in. Supply your ngrok authtoken once. If the initial suggested name is unavailable, pSMS tries the account's assigned hostname. To choose a different ngrok-branded name, use an eligible account and domain. Cloudflare requires cloudflared on PATH and a zone you control. Sign in once, enter the zone and connect. pSMS creates a named tunnel and registers the route. Your daemon runs the connector while the desktop is closed and reloads its configuration when restarted. Keep local archive settings and Cloudflare credentials private. The wizard verifies HTTPS before writing the shortcut with the archive's configured API prefix.
+The fallback is a named tunnel with an editable suggestion derived from the computer name. ngrok is built in. Supply your ngrok authtoken once. If the initial suggested name is unavailable, pVault tries the account's assigned hostname. To choose a different ngrok-branded name, use an eligible account and domain. Cloudflare requires cloudflared on PATH and a zone you control. Sign in once, enter the zone and connect. pVault creates a named tunnel and registers the route. Your daemon runs the connector while the desktop is closed and reloads its configuration when restarted. Keep local archive settings and Cloudflare credentials private. The wizard verifies HTTPS before writing the shortcut with the archive's configured API prefix.
 
 ### Encrypted upload contract
 
@@ -80,7 +80,7 @@ Share a personalized signed copy privately with its owner. Keep the recovery key
 
 ## Remote access
 
-For a temporary Cloudflare URL run `psms tunnel quick`. For a named tunnel run `psms tunnel cloudflare --token-file PATH` after configuring a published hostname pointed at the address reported by `psms status`. Both commands require cloudflared on PATH. Other outbound tunnel clients can forward to the same origin. Verify bearer-header forwarding and encrypted POST delivery before using any new provider. A reachable HTTPS reverse proxy can go directly to pSMS. Fixed tunnel origins should use a fixed `--bind`. Running public tunnels and Apple signing are operator actions.
+For a temporary Cloudflare URL run `psms tunnel quick`. For a named tunnel run `psms tunnel cloudflare --token-file PATH` after configuring a published hostname pointed at the address reported by `psms status`. Both commands require cloudflared on PATH. Other outbound tunnel clients can forward to the same origin. Verify bearer-header forwarding and encrypted POST delivery before using any new provider. A reachable HTTPS reverse proxy can go directly to pVault. Fixed tunnel origins should use a fixed `--bind`. Running public tunnels and Apple signing are operator actions.
 
 ## Regional sync
 
@@ -103,17 +103,17 @@ Run `cargo build --locked --release` on the target system. CI builds and tests L
 
 ## License
 
-pSMS is open source under the [GNU Affero General Public License, version 3](LICENSE) (AGPL-3.0-only). Copyright 2026 Papamo Software.
+pVault is open source under the [GNU Affero General Public License, version 3](LICENSE) (AGPL-3.0-only). Copyright 2026 Papamo Software.
 
-- You may use, change and self-host pSMS for any purpose, including inside a company.
-- If you distribute pSMS, or let people use a modified version over a network (for example as a hosted service), you must offer them the complete source code of your version under the same license.
+- You may use, change and self-host pVault for any purpose, including inside a company.
+- If you distribute pVault, or let people use a modified version over a network (for example as a hosted service), you must offer them the complete source code of your version under the same license.
 
 Releases up to and including v0.1.24 were published under the MIT license and stay available under MIT.
 
 
 ### Desktop installation
 
-The Windows x64 installer adds pSMS to your desktop, Start menu, and Installed Apps for the current user. Close the desktop window before upgrading. On Debian or Ubuntu install the matching local package with `sudo apt install ./psms-linux-x64.deb`. On Fedora use `sudo dnf install ./psms-linux-x64.rpm`. Substitute `arm64` on 64-bit ARM. Both packages register pSMS in the applications menu and request a desktop shortcut at your next graphical login or first launch. Desktop environments control whether desktop icons are displayed and may ask you to allow launching. Portable archives remain available for all platforms.
+The Windows x64 installer adds pVault to your desktop, Start menu, and Installed Apps for the current user. Close the desktop window before upgrading. On Debian or Ubuntu install the matching local package with `sudo apt install ./psms-linux-x64.deb`. On Fedora use `sudo dnf install ./psms-linux-x64.rpm`. Substitute `arm64` on 64-bit ARM. Both packages register pVault in the applications menu and request a desktop shortcut at your next graphical login or first launch. Desktop environments control whether desktop icons are displayed and may ask you to allow launching. Portable archives remain available for all platforms.
 
 ## Contacts, access tokens and webhooks
 
@@ -139,9 +139,9 @@ Self-hosted archives also support `POST /webhooks/{id}/rotate` under the same pr
 
 Download the Chrome or Firefox extension ZIP from this release. For Chrome, unzip it, open chrome://extensions, enable Developer mode, and choose Load unpacked. For Firefox testing, open about:debugging, choose This Firefox and Load Temporary Add-on, and select the ZIP. Firefox temporary installation lasts until the browser restarts.
 
-New desktop and CLI pairing folders include a printable 12-word recovery kit and a private pSMS.json phone configuration. Self-hosted kits identify the server. Hosted desktop kits identify the signed-in account. Save the words offline and keep a separate database backup.
+New desktop and CLI pairing folders include a printable 12-word recovery kit and a private pVault.json phone configuration. Self-hosted kits identify the server. Hosted desktop kits identify the signed-in account. Save the words offline and keep a separate database backup.
 
-For the hosted inbox, choose **Sign in with Papamo**, sign in, then choose your recovery kit PDF (or type your 12 words) when the inbox asks; it confirms when the extension is connected. For self-hosting, no Papamo account is needed: choose **Use my own pSMS server**, then enter the API address, a **Browser autofill** token from pSMS Settings and your recovery key. They stay in extension session storage until you disconnect or restart the browser. Autofill works on every HTTPS site; to stop it on one, open the extension there and choose **Turn off on this site**.
+For the hosted inbox, choose **Sign in with Papamo**, sign in, then choose your recovery kit PDF (or type your 12 words) when the inbox asks; it confirms when the extension is connected. For self-hosting, no Papamo account is needed: choose **Use my own pVault server**, then enter the API address, a **Browser autofill** token from pVault Settings and your recovery key. They stay in extension session storage until you disconnect or restart the browser. Autofill works on every HTTPS site; to stop it on one, open the extension there and choose **Turn off on this site**.
 
 Focus the verification-code field. While the field is active, the extension listens for authenticated arrival notifications from the archive. It fetches recent ciphertext on arrival and falls back to four-second polling when streaming is unavailable. A recent SMS ending in a line such as `@example.com #123456` can show **Autofill from GLOBE** and **123 456**. Click the suggestion to fill the field. The extension decrypts on this device, verifies the exact HTTPS hostname and ignores messages over five minutes old. Most bank and app OTPs have no tag, so the extension also looks for a single 4–8 digit code next to words like code, OTP or PIN, and shows it as **Code from SENDER**. A tagged code for the current site always takes priority, and a code tagged for a different site is never offered. The sender label comes from the message and does not certify the sender.
 
@@ -149,12 +149,12 @@ Settings also lets you change the appearance and sync interval. New installation
 
 ## Connect Claude or Codex through MCP
 
-Start your archive, put the pSMS executable on PATH, and register its stdio server with your client:
+Start your archive, put the pVault executable on PATH, and register its stdio server with your client:
 
     codex mcp add psms -- psms mcp
     claude mcp add --transport stdio psms -- psms mcp
 
-For a remote archive, append `--server https://YOUR-HOST/v1 --token-file /private/owner-token.txt` to the pSMS command. Add `--key-file /private/archive-recovery-key.txt` only when you want the client to receive decrypted Actions messages. The key stays on the machine running pSMS MCP. Your AI client receives matching plaintext when you enable decryption. Without the key, the server returns metadata.
+For a remote archive, append `--server https://YOUR-HOST/v1 --token-file /private/owner-token.txt` to the pVault command. Add `--key-file /private/archive-recovery-key.txt` only when you want the client to receive decrypted Actions messages. The key stays on the machine running pVault MCP. Your AI client receives matching plaintext when you enable decryption. Without the key, the server returns metadata.
 
 Tools include `search_messages` (text, sender, date range, starred status and cursor), `get_message` (UUID), `list_contacts` (opaque contact ID and optional message expansion), and `contact_history` (exact sender or private contact ID with pagination). Follow the search cursor even when a filtered page is empty.
 
@@ -185,14 +185,14 @@ The CLI prints newly issued credentials once. The GUI copies the raw token and d
 
 ## Hosted accounts
 
-Don't want to run a server? Sign in at [papamo.dev](https://www.papamo.dev/sms) with a Papamo account (a 1.6 Competitive account, Google or Discord) and pSMS keeps your archive for you. Messages stay end-to-end encrypted: papamo.dev stores only sealed envelopes it can't open. The free plan keeps your latest 100 messages; see [plans](https://www.papamo.dev/docs/sms/plans) for more.
+Don't want to run a server? Sign in at [papamo.dev](https://www.papamo.dev/sms) with a Papamo account (a 1.6 Competitive account, Google or Discord) and pVault keeps your archive for you. Messages stay end-to-end encrypted: papamo.dev stores only sealed envelopes it can't open. The free plan keeps your latest 100 messages; see [plans](https://www.papamo.dev/docs/sms/plans) for more.
 
 The hosted service runs the code in `hosted/`, so you can read exactly what it stores.
 
 ## Software updates
 
-The desktop checks GitHub Releases at startup and hourly while open. Settings → Software updates shows the running version, last check, status, and a **Check for updates** button. A newer stable release is downloaded in the background and signature-verified. Choose **Restart to update** to switch immediately, or close and reopen pSMS to activate the staged release offline. On the command line, use `psms update --check` to check, or `psms update` to install. Users on 0.1.8 or earlier need to install an updater-enabled release once.
+The desktop checks GitHub Releases at startup and hourly while open. Settings → Software updates shows the running version, last check, status, and a **Check for updates** button. A newer stable release is downloaded in the background and signature-verified. Choose **Restart to update** to switch immediately, or close and reopen pVault to activate the staged release offline. On the command line, use `psms update --check` to check, or `psms update` to install. Users on 0.1.8 or earlier need to install an updater-enabled release once.
 
-Updates are per OS user and platform. The original launcher selects the active version from the user's local pSMS data directory. It switches versions only after both binaries match the Ed25519-signed manifest. An elevated process uses the installed system version. The updater keeps the archive and credentials in their existing locations.
+Updates are per OS user and platform. The original launcher selects the active version from the user's local pVault data directory. It switches versions only after both binaries match the Ed25519-signed manifest. An elevated process uses the installed system version. The updater keeps the archive and credentials in their existing locations.
 
 Publishing a stable version tag matching Cargo.toml builds the release and signs the asset digests. Installed copies pick it up at their next update check.

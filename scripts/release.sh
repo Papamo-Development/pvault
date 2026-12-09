@@ -56,7 +56,7 @@ echo "Publishing $tag: built here: $built; the rest on Actions…"
 git push -q origin main
 git tag "$tag"
 git push -q origin "$tag"
-gh release create "$tag" --draft --verify-tag --generate-notes --title "pSMS $tag"
+gh release create "$tag" --draft --verify-tag --generate-notes --title "pVault $tag"
 gh release upload "$tag" "${uploads[@]}"
 gh workflow run build.yml --ref main -f tag="$tag" -f skip="$built"
 sleep 5

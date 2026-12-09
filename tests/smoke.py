@@ -116,6 +116,16 @@ class ArchiveTest(unittest.TestCase):
                 browser=self.cli("manage","access","create","browser","--days","7")
                 for invalid in ("wrong",upload,owner):
                     self.assertEqual(self.request("GET","/otp/events",invalid)[0],401)
+                # pAutofill's authenticator vault: ciphertext only, behind the browser token.
+                for invalid in ("wrong",upload,owner):
+                    self.assertEqual(self.request("GET","/authenticator-vault",invalid)[0],401)
+                status,vault=self.request("GET","/authenticator-vault",browser)
+                self.assertEqual((status,vault["revision"],vault["items"]),(200,0,[]))
+                item="A"*40
+                self.assertEqual(self.request("PUT","/authenticator-vault",browser,{"revision":0,"items":[item]})[0],204)
+                self.assertEqual(self.request("PUT","/authenticator-vault",browser,{"revision":0,"items":[]})[0],409)
+                self.assertEqual(self.request("PUT","/authenticator-vault",browser,{"revision":1,"items":["otpauth://totp/A"]})[0],400)
+                self.assertEqual(self.request("GET","/authenticator-vault",browser)[1]["items"],[item])
                 req=Request(self.base+"/otp/events",headers={"Authorization":"Bearer "+browser})
                 with urlopen(req,timeout=8) as stream:
                     def frame():
@@ -250,7 +260,7 @@ class ArchiveTest(unittest.TestCase):
                 self.assertEqual(self.request("POST",result,owner,{"status":"sent"})[0],204)
                 self.assertEqual(self.request("POST",result,owner,{"status":"sent"})[0],409)
                 self.assertEqual(self.request("GET","/outbox/"+queued["id"],owner)[1]["status"],"sent")
-                # A paired phone (pSMS for Android) claims and reports with its upload token.
+                # A paired phone (pVault for Android) claims and reports with its upload token.
                 # Its claim can wait: it returns as soon as a text is queued.
                 self.assertEqual(self.request("POST","/outbox/claim","x"*64)[0],401)
                 import threading

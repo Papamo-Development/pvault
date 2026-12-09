@@ -41,9 +41,9 @@ fn url(db: &Path) -> Result<String> {
 }
 pub fn status(db: &Path) -> Result<()> {
     if active(db)? {
-        println!("pSMS is running at {}", url(db)?);
+        println!("pVault is running at {}", url(db)?);
     } else {
-        println!("pSMS is stopped.");
+        println!("pVault is stopped.");
     }
     Ok(())
 }
@@ -102,13 +102,13 @@ pub fn init(db: &Path, options: &ServerOptions) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         if child.try_wait()?.is_some() {
-            return Err(format!("pSMS could not start. See {}", log.display()).into());
+            return Err(format!("pVault could not start. See {}", log.display()).into());
         }
         if active(db)?
             && let Ok(address) = url(db)
         {
             println!(
-                "pSMS is running in the background.\nAPI: {address}\nArchive: {}\nUse 'psms desktop' for the dashboard and 'psms settings' for preferences.\nFor iPhone access, use your public HTTPS endpoint or run 'psms tunnel --help'.",
+                "pVault is running in the background.\nAPI: {address}\nArchive: {}\nUse 'psms desktop' for the dashboard and 'psms settings' for preferences.\nFor iPhone access, use your public HTTPS endpoint or run 'psms tunnel --help'.",
                 db.display()
             );
             return Ok(());
@@ -130,12 +130,12 @@ pub fn stop(db: &Path) -> Result<()> {
     File::create(sidecar(db, ".stop"))?;
     for _ in 0..100 {
         if !active(db)? {
-            println!("pSMS stopped.");
+            println!("pVault stopped.");
             return Ok(());
         }
         thread::sleep(Duration::from_millis(100));
     }
-    Err("pSMS is still draining requests; check psms status".into())
+    Err("pVault is still draining requests; check psms status".into())
 }
 pub struct Worker {
     db: PathBuf,

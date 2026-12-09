@@ -74,8 +74,8 @@ pub(crate) fn bearer(headers: &HeaderMap) -> Result<Vec<u8>, Failure> {
     Ok(Sha256::digest(token.as_bytes()).to_vec())
 }
 /// Free accounts get 100 API calls per 30 minutes on the public API: computer tokens made for
-/// other services. pSMS's own apps are never counted: the signed-in web inbox, phone uploads,
-/// and computer tokens that pSMS for Mac or self-hosted Plus sync asked for. Unlimited plans
+/// other services. pVault's own apps are never counted: the signed-in web inbox, phone uploads,
+/// and computer tokens that pVault for Mac or self-hosted Plus sync asked for. Unlimited plans
 /// and self-hosted servers have no limit.
 async fn throttle(
     State(a): State<App>,
@@ -220,17 +220,17 @@ async fn me(State(a): State<App>, h: HeaderMap) -> Reply {
             "admin":row.get::<_,bool>(7)}),
     ))
 }
-/// A token for a computer that serves this inbox, such as pSMS for Mac sending
+/// A token for a computer that serves this inbox, such as pVault for Mac sending
 /// queued texts. It can do what a signed-in inbox can, and is listed and removed with phones.
 #[derive(Deserialize, Default)]
 struct ComputerRequest {
-    /// The pSMS app asking, such as "pSMS for Mac". Leave out for a public API token.
+    /// The pVault app asking, such as "pVault for Mac". Leave out for a public API token.
     client: Option<String>,
     #[serde(default)]
     never_expires: bool,
 }
-/// pSMS's own apps that a computer token can belong to; their calls aren't rate-limited.
-const APPS: [&str; 2] = ["pSMS for Mac", "pSMS self-hosted sync"];
+/// pVault's own apps that a computer token can belong to; their calls aren't rate-limited.
+const APPS: [&str; 2] = ["pVault for Mac", "pVault self-hosted sync"];
 /// pAutofill's desktop app. Its year-long session has the `autofill` scope: it reads one-time
 /// codes through `/otp/recent` and `/otp/events` and signs itself out, nothing else. It is
 /// listed and revoked with computers in Settings.
@@ -491,7 +491,7 @@ fn attachment_slot(message: &str, index: i16) -> Option<String> {
 struct Sealed {
     envelope: String,
 }
-/// A conversation's sealed name, members and Messages identifier, saved by pSMS for Mac.
+/// A conversation's sealed name, members and Messages identifier, saved by pVault for Mac.
 async fn put_chat(
     State(a): State<App>,
     h: HeaderMap,
@@ -610,7 +610,7 @@ async fn delete_reaction(
         .map_err(|_| DOWN)?;
     Ok(StatusCode::NO_CONTENT)
 }
-/// pSMS for Mac uploads a photo or file that came with a text, after the text itself.
+/// pVault for Mac uploads a photo or file that came with a text, after the text itself.
 async fn put_attachment(
     State(a): State<App>,
     h: HeaderMap,
@@ -794,9 +794,9 @@ async fn list(State(a): State<App>, h: HeaderMap, Query(page): Query<Page>) -> R
         json!({"next_offset":(rows.len()>limit as usize).then_some(offset+limit),"messages":messages}),
     ))
 }
-/// A phone's daily check-in (pSMS Check-in on a Time of Day automation), with its upload token.
+/// A phone's daily check-in (pVault Check-in on a Time of Day automation), with its upload token.
 /// Which kind of phone is uploading, read from what it says about itself, so Settings can
-/// tell an Android phone from an iPhone. pSMS for Android names itself; the iPhone shortcut
+/// tell an Android phone from an iPhone. pVault for Android names itself; the iPhone shortcut
 /// uses Apple's networking.
 fn device(h: &HeaderMap) -> Option<&'static str> {
     let agent = h.get(axum::http::header::USER_AGENT)?.to_str().ok()?;
@@ -811,7 +811,7 @@ fn device(h: &HeaderMap) -> Option<&'static str> {
         None
     }
 }
-/// A phone ends its own pairing, so unpairing in pSMS for Android also removes it from the
+/// A phone ends its own pairing, so unpairing in pVault for Android also removes it from the
 /// inbox's list of phones.
 async fn unpair(State(a): State<App>, h: HeaderMap) -> Result<StatusCode, Failure> {
     let db = a.pool.get().await.map_err(|_| DOWN)?;
@@ -842,7 +842,7 @@ async fn checkin(State(a): State<App>, h: HeaderMap) -> Result<StatusCode, Failu
     }
     Ok(StatusCode::NO_CONTENT)
 }
-/// pSMS for Mac saw a text in Messages that the phone never sent.
+/// pVault for Mac saw a text in Messages that the phone never sent.
 async fn missed(State(a): State<App>, h: HeaderMap) -> Result<StatusCode, Failure> {
     let user = identity(&a, &h, false).await?;
     let db = a.pool.get().await.map_err(|_| DOWN)?;
@@ -856,7 +856,7 @@ async fn missed(State(a): State<App>, h: HeaderMap) -> Result<StatusCode, Failur
     Ok(StatusCode::NO_CONTENT)
 }
 /// Is each phone still sending: its last text and check-in, recent volume, and the last text
-/// pSMS for Mac saw that no phone sent.
+/// pVault for Mac saw that no phone sent.
 async fn health(State(a): State<App>, h: HeaderMap) -> Reply {
     let user = identity(&a, &h, false).await?;
     let db = a.pool.get().await.map_err(|_| DOWN)?;
@@ -949,7 +949,7 @@ async fn remove_phone(
     }
 }
 /// Starts the archive over for someone who lost the recovery kit: every message and everything
-/// sealed with the old key goes, and the phones and pSMS apps that hold that key are
+/// sealed with the old key goes, and the phones and pVault apps that hold that key are
 /// disconnected. Only the owner's own sign-in may do it, never an API key or a team member.
 async fn erase(State(a): State<App>, h: HeaderMap) -> Result<StatusCode, Failure> {
     let mut db = a.pool.get().await.map_err(|_| DOWN)?;
@@ -1198,7 +1198,7 @@ mod tests {
         assert_eq!(app_scope(Some("pAutofill")), "autofill");
         for client in [
             None,
-            Some("pSMS for Mac"),
+            Some("pVault for Mac"),
             Some("pautofill"),
             Some("pAutofill "),
         ] {
@@ -1210,8 +1210,8 @@ mod tests {
         assert!(!refused(&ask(Some("pAutofill"), false), false));
         assert!(refused(&ask(Some("pAutofill"), false), true));
         assert!(refused(&ask(Some("pAutofill"), true), false));
-        assert!(refused(&ask(Some("pSMS for Mac"), true), false));
-        assert!(!refused(&ask(Some("pSMS for Mac"), false), true));
+        assert!(refused(&ask(Some("pVault for Mac"), true), false));
+        assert!(!refused(&ask(Some("pVault for Mac"), false), true));
         assert!(!refused(&ask(None, true), false));
         assert!(refused(&ask(None, true), true));
     }

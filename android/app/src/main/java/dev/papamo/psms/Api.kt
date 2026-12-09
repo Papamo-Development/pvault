@@ -4,7 +4,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** Calls to the pSMS archive with the phone's upload token. Nothing here is logged. */
+/** Calls to the pVault archive with the phone's upload token. Nothing here is logged. */
 object Api {
     class Reply(val status: Int, val body: JSONObject?)
 
@@ -24,7 +24,7 @@ object Api {
                 readTimeout = readTimeoutMs
                 setRequestProperty("Authorization", "Bearer ${setup.token}")
                 // Lets the inbox list this phone as an Android phone.
-                setRequestProperty("User-Agent", "pSMS-Android")
+                setRequestProperty("User-Agent", "pVault-Android")
                 if (method == "POST") {
                     setRequestProperty("Content-Type", "application/json")
                     doOutput = true

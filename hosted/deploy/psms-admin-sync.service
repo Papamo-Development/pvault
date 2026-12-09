@@ -1,5 +1,5 @@
 [Unit]
-Description=Refresh hosted pSMS admin entitlements from Singapore
+Description=Refresh hosted pVault admin entitlements from Singapore
 After=psms-pg-tunnel.service
 [Service]
 Type=oneshot

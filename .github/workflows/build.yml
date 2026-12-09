@@ -152,7 +152,7 @@ jobs:
               [ -e "$bundle" ] && gh release delete-asset "$RELEASE_TAG" "$(basename "$bundle")" --yes
             done
           else
-            gh release create "$RELEASE_TAG" dist/* --verify-tag --draft --generate-notes --title "pSMS $RELEASE_TAG"
+            gh release create "$RELEASE_TAG" dist/* --verify-tag --draft --generate-notes --title "pVault $RELEASE_TAG"
           fi
           gh release edit "$RELEASE_TAG" --draft=false
   rollout:

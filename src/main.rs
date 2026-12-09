@@ -1,11 +1,15 @@
 mod recovery;
-// Prefer the current spelling even when explicitly empty.
+// The first spelling that is set, even when explicitly empty: PVAULT_ (the new name), then PSMS_,
+// then PAPAMO_. With none set, PSMS_, which the guides still document.
 #[macro_export]
 macro_rules! env_name {
     ($suffix:literal) => {{
+        const NEW: &str = concat!("PVAULT_", $suffix);
         const CURRENT: &str = concat!("PSMS_", $suffix);
         const LEGACY: &str = concat!("PAPAMO_", $suffix);
-        if std::env::var_os(CURRENT).is_none() && std::env::var_os(LEGACY).is_some() {
+        if std::env::var_os(NEW).is_some() {
+            NEW
+        } else if std::env::var_os(CURRENT).is_none() && std::env::var_os(LEGACY).is_some() {
             LEGACY
         } else {
             CURRENT
@@ -15,6 +19,7 @@ macro_rules! env_name {
 #[allow(dead_code)]
 mod app_tokens;
 mod attachments;
+mod authenticator_vault;
 mod autofill_connect;
 mod cards;
 mod chats;
@@ -243,7 +248,7 @@ fn contact_id(sender: &str, key: &str) -> String {
     )
 }
 
-/// True when pSMS was started by double-clicking it rather than from a terminal.
+/// True when pVault was started by double-clicking it rather than from a terminal.
 #[cfg(windows)]
 fn opened_without_terminal() -> bool {
     use windows_sys::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
@@ -404,7 +409,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             }
             daemon::init(&db_path, &cli.options)?;
             let settings = matches!(cli.command, Some(cli::Command::Settings));
-            // In pSMS.app, the window takes over this process so the Dock shows one pSMS.
+            // In pSMS.app, the window takes over this process so the Dock shows one pVault.
             #[cfg(unix)]
             if native::in_app_bundle() {
                 return Err(native::become_window(&db_path, settings).into());
@@ -468,6 +473,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     db.execute_batch(chats::SCHEMA)?;
     db.execute_batch(health::SCHEMA)?;
     db.execute_batch(autofill_connect::SCHEMA)?;
+    db.execute_batch(authenticator_vault::SCHEMA)?;
     db.execute_batch(outbox::SCHEMA)?;
     outbox::migrate(&db)?;
     db.execute_batch(device_api::SCHEMA)?;
@@ -561,6 +567,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .merge(cloud::routes(&prefix, archive.clone()))
         .route(&format!("{prefix}/messages"), post(receive))
         .layer(DefaultBodyLimit::max(64 * 1024))
+        .merge(authenticator_vault::routes(&prefix))
         .merge(sync_routes)
         .with_state(archive);
     let listener = match tokio::net::TcpListener::bind(cli.options.bind.unwrap_or(preferred)).await

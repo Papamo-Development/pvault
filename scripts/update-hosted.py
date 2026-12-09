@@ -1,4 +1,4 @@
-"""Roll out prebuilt Linux binaries to the provisioned pSMS hosts over SSH."""
+"""Roll out prebuilt Linux binaries to the provisioned pVault hosts over SSH."""
 import argparse
 import hashlib
 from pathlib import Path

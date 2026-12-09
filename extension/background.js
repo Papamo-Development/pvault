@@ -161,7 +161,7 @@ api.tabs.onUpdated.addListener(async (id, change, tab) => {
   finally { connecting.delete(id); }
 });
 
-// pSMS on this computer: ask the app, which shows Allow / Don't allow, then collect the grant.
+// pVault on this computer: ask the app, which shows Allow / Don't allow, then collect the grant.
 const localApi = "http://127.0.0.1:47832/v1";
 api.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg?.type !== "psms:local-connect" || sender.url !== api.runtime.getURL("popup.html")) return false;

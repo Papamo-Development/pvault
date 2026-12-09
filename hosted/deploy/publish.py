@@ -1,4 +1,4 @@
-"""Install hosted API locations in the existing pSMS regional HTTPS server."""
+"""Install hosted API locations in the existing pVault regional HTTPS server."""
 from pathlib import Path
 import subprocess
 
@@ -26,16 +26,16 @@ routes = """    location = /free/v1/auth/register {
 cards = "    location ^~ /free/v1/contacts/ { client_max_body_size 512k; proxy_pass http://127.0.0.1:47833; }\n"
 general = "    location ^~ /free/v1/ { proxy_pass http://127.0.0.1:47833; }\n"
 if routes not in old and old.count(anchor) != 1:
-    raise SystemExit("unexpected pSMS nginx layout")
+    raise SystemExit("unexpected pVault nginx layout")
 if zones.exists() and zones.read_text() != limits:
-    raise SystemExit("conflicting pSMS limit zones")
+    raise SystemExit("conflicting pVault limit zones")
 existed = zones.exists()
 try:
     zones.write_text(limits)
     text = old if routes in old else old.replace(anchor,routes+anchor)
     if cards not in text:
         if text.count(general) != 1:
-            raise SystemExit("unexpected pSMS nginx layout")
+            raise SystemExit("unexpected pVault nginx layout")
         text = text.replace(general,cards+general)
     if text != old:
         site.write_text(text)

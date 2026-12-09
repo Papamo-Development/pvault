@@ -176,7 +176,7 @@ pub async fn run(path: &Path, options: &crate::cli::ServerOptions, command: Comm
             }
             let switched = migrate::switch(path, engine, &connection_file).await;
             if running || switched.is_ok() {
-                crate::daemon::init(path,options).map_err(|_|"could not restart pSMS; original SQLite archive retained; inspect the daemon log")?;
+                crate::daemon::init(path,options).map_err(|_|"could not restart pVault; original SQLite archive retained; inspect the daemon log")?;
             }
             switched?;
             return Box::pin(run(path, options, Command::Status)).await;
@@ -185,7 +185,7 @@ pub async fn run(path: &Path, options: &crate::cli::ServerOptions, command: Comm
             let target = runtime(path).await?;
             let addr = crate::daemon::running_address(path)
                 .map_err(|_| "cannot inspect running service")?
-                .ok_or("start pSMS first")?;
+                .ok_or("start pVault first")?;
             let response = reqwest::Client::builder()
                 .timeout(Duration::from_secs(12))
                 .build()?

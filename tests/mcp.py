@@ -54,7 +54,7 @@ with tempfile.TemporaryDirectory() as root:
   queued=tool(20,"send_message",{"to":"+15550100","body":"On my way"});assert queued["status"]=="queued"
   assert tool(21,"outbox_status",{"id":queued["id"]})["status"]=="queued"
   cliq=json.loads(manage("outbox","send","+15550101","See you"));assert json.loads(manage("outbox","status",cliq["id"]))["status"]=="queued"
-  # Group chats, tapbacks and files from pSMS for Mac, sealed like messages.
+  # Group chats, tapbacks and files from pVault for Mac, sealed like messages.
   chat="c"*32;gid=str(uuid.uuid4())
   with sqlite3.connect(db) as d:
    d.execute("INSERT INTO chats(id,envelope) VALUES(?,?)",(chat,seal({"title":"Lunch crew","group":True,"members":["+15550142","+15550187"],"identifier":"iMessage;+;chat777"})))

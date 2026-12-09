@@ -39,7 +39,7 @@ type Reply = Result<(StatusCode, Json<Value>), StatusCode>;
 fn can_send(archive: &Archive, headers: &HeaderMap) -> bool {
     archive.is_owner(headers) || archive.app_token(headers, "send")
 }
-/// Who delivers queued texts: the owner (pSMS for Mac) or the paired phone (pSMS for Android),
+/// Who delivers queued texts: the owner (pVault for Mac) or the paired phone (pVault for Android),
 /// which holds the upload credential and sends through its own SIM.
 fn sending_device(archive: &Archive, headers: &HeaderMap) -> bool {
     headers

@@ -8,6 +8,6 @@ fn main() {
         winresource::WindowsResource::new()
             .set_icon("assets/psms.ico")
             .compile()
-            .expect("embed the pSMS Windows icon");
+            .expect("embed the pVault Windows icon");
     }
 }

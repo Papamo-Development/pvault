@@ -43,7 +43,7 @@ pub async fn configure(
         return Err("Enter a valid public hostname.".into());
     }
     if crate::daemon::running_address(path)?.is_none() {
-        return Err("Start the local pSMS daemon first.".into());
+        return Err("Start the local pVault daemon first.".into());
     }
     let db = Connection::open_with_flags(
         crate::storage::local_state(path),

@@ -2,7 +2,7 @@ use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::Aead};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 /// Conversation name for the message a shortcut sends when it is run by hand.
-const SETUP_SENDER: &str = "pSMS setup";
+const SETUP_SENDER: &str = "pVault setup";
 const SETUP_BODY: &str = "Setup check: this shortcut can reach your inbox. Incoming texts will appear as their own conversations.";
 
 #[allow(dead_code)]
@@ -59,7 +59,7 @@ pub fn opens_none<'a>(key: &str, rows: impl IntoIterator<Item = &'a serde_json::
     sealed.peek().is_some() && sealed.all(|body| open_message(key, body).is_none())
 }
 
-/// Opens a listed message for the CLI and MCP server: its sender and text, plus what pSMS for
+/// Opens a listed message for the CLI and MCP server: its sender and text, plus what pVault for
 /// Mac adds (direction, group chat, files, the message it replies to) and its tapbacks.
 #[allow(dead_code)]
 pub fn enrich(entry: &mut serde_json::Value, key: &str) {
@@ -172,7 +172,7 @@ mod tests {
         ));
         assert!(!opens_none(other, &[] as &[serde_json::Value]));
     }
-    /// pSMS for Android seals with the same format. Its tests hold the same bytes
+    /// pVault for Android seals with the same format. Its tests hold the same bytes
     /// (`SealTest.kt` in the psms-android project), so a change on either side fails.
     #[test]
     fn android_uploads_open() {

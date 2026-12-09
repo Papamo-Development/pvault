@@ -1,5 +1,5 @@
 [Unit]
-Description=Refresh pSMS admin roles every minute
+Description=Refresh pVault admin roles every minute
 [Timer]
 OnBootSec=10s
 OnUnitActiveSec=60s

@@ -1,7 +1,7 @@
 //! Reply from anywhere: this Mac sends the texts queued in an inbox, wherever that inbox lives.
 //! It works with a papamo.dev account (a computer token, texts sealed with the archive key) and
 //! with any self-hosted psms server reachable over a tunnel such as Cloudflare or ngrok (an
-//! owner or API token). It runs in the background while pSMS is open, sends through Messages,
+//! owner or API token). It runs in the background while pVault is open, sends through Messages,
 //! and saves each sent text back to that inbox so it shows up live in every conversation view.
 //!
 //! The server URL is kept in the settings file. The token and archive key stay in the login
@@ -44,7 +44,7 @@ fn keychain_write(account: &str, secret: &str) -> Result<(), &'static str> {
     let hex: String = secret.bytes().map(|b| format!("{b:02x}")).collect();
     writeln!(
         child.stdin.take().ok_or("Could not open the Keychain.")?,
-        "add-generic-password -U -s {SERVICE} -a {account} -l \"pSMS reply relay\" -X {hex}"
+        "add-generic-password -U -s {SERVICE} -a {account} -l \"pVault reply relay\" -X {hex}"
     )
     .map_err(|_| "Could not open the Keychain.")?;
     match child.wait() {
@@ -72,7 +72,7 @@ fn keychain_delete(account: &str) {
 }
 #[cfg(not(target_os = "macos"))]
 fn keychain_write(_: &str, _: &str) -> Result<(), &'static str> {
-    Err("Replying from anywhere needs pSMS for Mac.")
+    Err("Replying from anywhere needs pVault for Mac.")
 }
 #[cfg(not(target_os = "macos"))]
 fn keychain_read(_: &str) -> Option<String> {
@@ -335,8 +335,8 @@ pub fn computer_token(signed_in: &str) -> Result<String, String> {
         let v: Value = client
             .post(format!("{HOSTED}/computers"))
             .bearer_auth(signed_in)
-            // pSMS's own app: its calls aren't counted against the public API limit.
-            .json(&serde_json::json!({"client": "pSMS for Mac"}))
+            // pVault's own app: its calls aren't counted against the public API limit.
+            .json(&serde_json::json!({"client": "pVault for Mac"}))
             .send()
             .await
             .map_err(|_| "Could not reach your account. Try again.".to_string())

@@ -150,7 +150,7 @@ async fn endpoint(path: &Path, opts: &Options) -> Result<String> {
 }
 pub async fn run(path: &Path, server: &ServerOptions, opts: Options) -> Result<()> {
     let folder = opts.output.clone().unwrap_or_else(|| {
-        PathBuf::from(format!("pSMS-pairing-{}", uuid::Uuid::new_v4().simple()))
+        PathBuf::from(format!("pVault-pairing-{}", uuid::Uuid::new_v4().simple()))
     });
     if folder.try_exists()? {
         return Err("Choose a new pairing directory.".into());
