@@ -5,7 +5,7 @@ Unicode true
 !ifndef BIN_DIR
   !error "Pass /DBIN_DIR with the absolute directory containing both release executables"
 !endif
-Name "Papamo SMS"
+Name "pVault"
 OutFile "${BIN_DIR}\psms-windows-x64-setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\Papamo SMS"
 RequestExecutionLevel user
@@ -40,7 +40,7 @@ Section "pVault"
   CreateShortcut "$DESKTOP\pSMS.lnk" "$INSTDIR\psms-desktop.exe"
   CreateDirectory "$SMPROGRAMS\Papamo SMS"
   CreateShortcut "$SMPROGRAMS\Papamo SMS\pSMS.lnk" "$INSTDIR\psms-desktop.exe"
-  WriteRegStr HKCU "${ARP}" "DisplayName" "Papamo SMS"
+  WriteRegStr HKCU "${ARP}" "DisplayName" "pVault"
   WriteRegStr HKCU "${ARP}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${ARP}" "Publisher" "Papamo Software"
   WriteRegStr HKCU "${ARP}" "DisplayIcon" "$INSTDIR\psms-desktop.exe"

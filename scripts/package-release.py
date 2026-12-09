@@ -47,6 +47,9 @@ for target, label in targets.items():
         installers = [f"psms-{label}.dmg"]
     for name in installers:
         shutil.copyfile(folder / name, out / name)
+    # The same downloads under the pVault name. The psms- names stay for links, updates and scripts.
+    for name in [archive.name] + installers:
+        shutil.copyfile(out / name, out / ("pvault-" + name.removeprefix("psms-")))
 for browser in ("chrome","firefox"):
     source = Path("extension")
     manifest = json.loads((source/"manifest.json").read_text())
