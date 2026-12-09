@@ -11,7 +11,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-BASE = "https://github.com/Papamo-Development/psms/releases/download"
+BASE = "https://github.com/Papamo-Development/pvault/releases/download"
 STATE = Path("/var/lib/psms-release")
 BIN = Path("/usr/local/bin")
 
