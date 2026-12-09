@@ -262,7 +262,7 @@ Gaps, and why:
 
 Everything people read now says pVault. These names still say pSMS on purpose, because installed apps, existing archives or the published Shortcut depend on them:
 
-- The `psms` and `psms-desktop` binaries, release asset names (`psms-*.dmg`, `psms.exe`) that the updater looks up, the GitHub repository `keenplify/psms`.
+- The `psms` and `psms-desktop` binaries, release asset names (`psms-*.dmg`, `psms.exe`) that the updater looks up, the GitHub repository `Papamo-Development/psms`.
 - The macOS bundle folder `pSMS.app` and bundle ID `dev.papamo.psms`, the Linux desktop entry `dev.papamo.psms.desktop`, the Windows install folder `Papamo SMS`, its `pSMS.lnk` shortcuts and the open-at-login registry value `pSMS`.
 - The Windows notification sender ID `pSMS`, the shared iCloud Shortcut named pSMS and the `examples/pSMS-*.shortcut` templates.
 - `PSMS_*` settings: `PVAULT_*` is read first, then `PSMS_*`, then `PAPAMO_*`. Guides, CI secrets and service files still use `PSMS_*`.

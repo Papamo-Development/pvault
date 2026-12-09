@@ -15,7 +15,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
-const REPO: &str = "https://github.com/keenplify/psms/releases/download";
+const REPO: &str = "https://github.com/Papamo-Development/psms/releases/download";
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const DISPATCHED: &str = "PSMS_DISPATCHED";
 
@@ -265,7 +265,7 @@ async fn apply(
         let mut latest = Vec::new();
         fetch(
             &http,
-            "https://api.github.com/repos/keenplify/psms/releases/latest".into(),
+            "https://api.github.com/repos/Papamo-Development/psms/releases/latest".into(),
             &mut latest,
             512 * 1024,
         )
