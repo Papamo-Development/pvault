@@ -44,8 +44,13 @@ $dir = New-Item -ItemType Directory -Force "$bundles/papamo-sms-$target"
 Copy-Item "$bin/psms.exe", "$bin/psms-desktop.exe", "$bin/psms-windows-x64-setup.exe" $dir
 $built = $target
 $bash = Get-Command bash -ErrorAction SilentlyContinue
-docker info *> $null
-if ($LASTEXITCODE -eq 0 -and $bash) {
+# Without Docker, calling it would stop the script; Actions builds Linux instead.
+$docker = $false
+if ($bash -and (Get-Command docker -ErrorAction SilentlyContinue)) {
+  docker info *> $null
+  $docker = $LASTEXITCODE -eq 0
+}
+if ($docker) {
   foreach ($arch in "arm64", "x64") { Run bash @("scripts/build-linux.sh", $arch) }
   $built += ",aarch64-unknown-linux-gnu,x86_64-unknown-linux-gnu"
 } else {
