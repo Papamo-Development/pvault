@@ -84,6 +84,7 @@ AGENTS.md asks every surface to match. Web is the hosted inbox at papamo.dev/sms
 | Feature | Web | Desktop | CLI | MCP |
 | --- | --- | --- | --- | --- |
 | Read conversations | Yes | Yes | `manage inbox` | search and get tools |
+| One person however their number is written (`+63 992 037 1891`, `+639920371891`, `09920371891`: same last ten digits) | One conversation; contact card found by number (`phoneKey`) | One conversation; card found by number (`archive::phone_key`, `settle_contacts`) | `manage inbox list` search matches the number in any spelling (`cards::phone_key`) | `search_messages` sender filter and the contact on each message match by number; `contact_history` by sender still uses the exact spelling, since each spelling has its own contact ID |
 | Report a recovery key made for another archive | Error on the unlock form; stays locked | Notice in the unlock box | `manage inbox list` and `show` fail with an error | search and history tools return an error |
 | Unlock with the 12 words or key | Yes | Yes | key file | key at launch |
 | Unlock with the recovery kit PDF | Yes | Yes | `--key-file` takes the PDF | `--key-file` takes the PDF |

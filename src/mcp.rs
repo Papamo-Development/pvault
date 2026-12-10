@@ -177,10 +177,13 @@ impl Inbox {
         }
         out
     }
-    /// Adds the sender's contact card to a decrypted message.
+    /// Adds the sender's contact card to a decrypted message: the card for this exact sender, or
+    /// the one that lists the same number written another way.
     fn named(&self, mut entry: Value, cards: &std::collections::HashMap<String, Value>) -> Value {
         if let (Some(key), Some(sender)) = (&self.key, entry["sender"].as_str())
-            && let Some(card) = cards.get(&crate::contact_id(sender, key))
+            && let Some(card) = cards
+                .get(&crate::contact_id(sender, key))
+                .or_else(|| crate::cards::by_number(cards.values(), sender))
         {
             entry["contact"] = card.clone();
         }
@@ -281,9 +284,11 @@ impl Inbox {
                     && q.after.is_none_or(|a| time >= a)
                     && q.before.is_none_or(|b| time < b)
                     && q.sender.as_ref().is_none_or(|s| {
-                        e["sender"]
-                            .as_str()
-                            .is_some_and(|v| v.eq_ignore_ascii_case(s))
+                        e["sender"].as_str().is_some_and(|v| {
+                            v.eq_ignore_ascii_case(s)
+                                || crate::cards::phone_key(v)
+                                    .is_some_and(|k| crate::cards::phone_key(s) == Some(k))
+                        })
                     })
                     && needle.as_ref().is_none_or(|n| {
                         e["text"]

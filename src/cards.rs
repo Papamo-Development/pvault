@@ -72,6 +72,35 @@ pub fn summary(card: &Value) -> Value {
         "has_photo": card["photo"]["data"].as_str().is_some_and(|d| !d.is_empty()),
     })
 }
+/// A phone number's last ten digits, so "+63 992 037 1891", "+639920371891" and "09920371891"
+/// are one person. Senders that are not phone numbers (short codes, names, emails) have none. The
+/// desktop app (`archive::phone_key`) and the hosted inbox (`phoneKey`) use the same rule.
+pub fn phone_key(sender: &str) -> Option<String> {
+    if !sender
+        .chars()
+        .all(|c| c.is_ascii_digit() || " +().-".contains(c))
+    {
+        return None;
+    }
+    let digits: String = sender.chars().filter(char::is_ascii_digit).collect();
+    (digits.len() >= 7).then(|| digits[digits.len().saturating_sub(10)..].to_string())
+}
+
+/// The card [`summary`] that lists this sender's number.
+pub fn by_number<'a>(
+    summaries: impl IntoIterator<Item = &'a Value>,
+    sender: &str,
+) -> Option<&'a Value> {
+    let key = phone_key(sender)?;
+    summaries.into_iter().find(|s| {
+        s["phones"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|p| p["value"].as_str().and_then(phone_key).as_ref() == Some(&key))
+    })
+}
+
 /// The manual copy wins over the phone's.
 pub fn merged(key: &str, row: &Value) -> Option<(Value, &'static str)> {
     let manual = row["manual_card"].as_str().and_then(|e| open(key, e));
@@ -285,6 +314,30 @@ pub fn routes(prefix: &str, archive: Archive) -> Router<Archive> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn one_number_however_it_is_written() {
+        let key = phone_key("+639920371891");
+        assert_eq!(key.as_deref(), Some("9920371891"));
+        for same in [
+            "+63 992 037 1891",
+            "09920371891",
+            "(0992) 037-1891",
+            "+63-992-037-1891",
+        ] {
+            assert_eq!(phone_key(same), key, "{same}");
+        }
+        for none in ["GLOBE", "2910", "ana123456789@example.com", "", "Mom"] {
+            assert_eq!(phone_key(none), None, "{none}");
+        }
+        let cards = [
+            json!({"name": "Ana", "phones": [{"label": "mobile", "value": "+63 992 037 1891"}]}),
+            json!({"name": "Ben", "phones": [{"label": "mobile", "value": "+1 555 010 0123"}]}),
+        ];
+        assert_eq!(by_number(&cards, "+639920371891").unwrap()["name"], "Ana");
+        assert!(by_number(&cards, "+639990000000").is_none());
+        assert!(by_number(&cards, "GLOBE").is_none());
+    }
+
     use super::*;
     #[test]
     fn asks_for_a_card_until_the_phone_sends_a_fresh_one() {

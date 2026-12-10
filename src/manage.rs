@@ -562,7 +562,10 @@ pub async fn run(path: &Path, opts: &ServerOptions, action: Action) -> Result<()
                         && needle.as_ref().is_none_or(|n| {
                             ["sender", "body"].iter().any(|f| {
                                 r[*f].as_str().is_some_and(|v| v.to_lowercase().contains(n))
-                            })
+                            }) || r["sender"]
+                                .as_str()
+                                .and_then(crate::cards::phone_key)
+                                .is_some_and(|k| crate::cards::phone_key(n) == Some(k))
                         })
                 });
                 println!("{page}");

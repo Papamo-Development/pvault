@@ -653,6 +653,7 @@ impl Dashboard {
                     (Some(key), false) => cards::load(&self.db, key),
                     _ => Default::default(),
                 };
+                archive::settle_contacts(&mut self.threads, &self.cards);
                 self.mark_selected_read();
                 self.announce_new();
             }

@@ -34,8 +34,11 @@ pub struct Mail {
 pub struct Thread {
     pub key: String,
     pub title: String,
-    /// Hashed contact ID, when the sending shortcut provided one.
+    /// Hashed contact ID, when the sending shortcut provided one. [`settle_contacts`] picks the
+    /// one with a contact card when the same number arrived written differently.
     pub contact: Option<String>,
+    /// Every contact ID seen in the conversation.
+    pub contacts: Vec<String>,
     pub items: Vec<Mail>,
     /// A conversation from Messages: its opaque ID and sealed details (members, and the
     /// identifier pVault for Mac sends to).
@@ -178,6 +181,47 @@ pub fn chats_from_api(list: &serde_json::Value, key: &str) -> HashMap<String, se
         })
         .collect()
 }
+/// A phone number's last ten digits, so "+63 992 037 1891", "+639920371891" and "09920371891"
+/// are one person. Senders that are not phone numbers (short codes, names, emails) have none. The
+/// hosted inbox (`phoneKey`) and the CLI (`phone_key`) use the same rule.
+pub fn phone_key(sender: &str) -> Option<String> {
+    if !sender
+        .chars()
+        .all(|c| c.is_ascii_digit() || " +().-".contains(c))
+    {
+        return None;
+    }
+    let digits: String = sender.chars().filter(char::is_ascii_digit).collect();
+    (digits.len() >= 7).then(|| digits[digits.len().saturating_sub(10)..].to_string())
+}
+
+/// Points each one-to-one conversation at a contact that has a card: another contact ID seen in
+/// it, or else the card that lists its number, for texts whose sender was written differently
+/// from the number on the card.
+pub fn settle_contacts(threads: &mut [Thread], cards: &HashMap<String, crate::cards::Entry>) {
+    for t in threads.iter_mut().filter(|t| t.chat.is_none()) {
+        if t.contact.as_ref().is_some_and(|c| cards.contains_key(c)) {
+            continue;
+        }
+        if let Some(id) = t.contacts.iter().find(|c| cards.contains_key(*c)) {
+            t.contact = Some(id.clone());
+            continue;
+        }
+        // A one-to-one conversation's title is its sender.
+        let Some(key) = phone_key(&t.title) else {
+            continue;
+        };
+        if let Some((id, _)) = cards.iter().find(|(_, e)| {
+            e.card
+                .phones
+                .iter()
+                .any(|p| phone_key(&p.value).as_ref() == Some(&key))
+        }) {
+            t.contact = Some(id.clone());
+        }
+    }
+}
+
 /// Groups records into conversations: by chat when Messages provided one, otherwise by sender.
 /// `chats` holds each chat's opened details from `/chats`.
 pub fn group(
@@ -223,7 +267,11 @@ pub fn group(
         let group = match (&chat, locked) {
             (_, true) => format!("locked/{}", r.id),
             (Some(c), _) => format!("chat/{c}"),
-            (None, _) => format!("sender/{sender}"),
+            // A number written with or without spaces or a country code is one person.
+            (None, _) => format!(
+                "sender/{}",
+                phone_key(&sender).unwrap_or_else(|| sender.clone())
+            ),
         };
         let details = chat.as_ref().and_then(|c| chats.get(c)).cloned();
         let is_group = details.as_ref().is_some_and(|d| d["group"] == true);
@@ -239,13 +287,17 @@ pub fn group(
                 key: group,
                 title,
                 contact: None,
+                contacts: Vec::new(),
                 items: Vec::new(),
                 chat: chat.clone().zip(details.clone()),
             });
             i
         });
-        if threads[idx].contact.is_none() && !is_group {
-            threads[idx].contact = r.contact.clone();
+        if !is_group && let Some(id) = &r.contact {
+            threads[idx].contact.get_or_insert_with(|| id.clone());
+            if !threads[idx].contacts.contains(id) {
+                threads[idx].contacts.push(id.clone());
+            }
         }
         let events: Vec<serde_json::Value> = r
             .reactions
@@ -313,4 +365,64 @@ pub fn group(
         });
     }
     (threads, older)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cards::{Card, Entry, Labeled};
+
+    fn thread(title: &str, contacts: &[&str]) -> Thread {
+        Thread {
+            key: format!(
+                "sender/{}",
+                phone_key(title).unwrap_or_else(|| title.into())
+            ),
+            title: title.into(),
+            contact: contacts.first().map(|c| (*c).to_string()),
+            contacts: contacts.iter().map(|c| (*c).to_string()).collect(),
+            items: Vec::new(),
+            chat: None,
+        }
+    }
+
+    #[test]
+    fn one_number_however_it_is_written() {
+        assert_eq!(phone_key("+639920371891").as_deref(), Some("9920371891"));
+        assert_eq!(phone_key("+63 992 037 1891"), phone_key("+639920371891"));
+        assert_eq!(phone_key("09920371891"), phone_key("+639920371891"));
+        assert_eq!(phone_key("GLOBE"), None);
+        assert_eq!(phone_key("ana123456789@example.com"), None);
+    }
+
+    #[test]
+    fn conversations_find_their_card_by_number() {
+        let ana = Entry {
+            card: Card {
+                name: "Ana".into(),
+                phones: vec![Labeled {
+                    label: "mobile".into(),
+                    value: "+63 992 037 1891".into(),
+                }],
+                ..Default::default()
+            },
+            edited: false,
+            from_phone: false,
+            image: None,
+        };
+        let cards = HashMap::from([("ana-id".to_string(), ana)]);
+        let mut threads = vec![
+            // Texts from the same number written without spaces: another contact ID, no card.
+            thread("+639920371891", &["other-id"]),
+            // Both spellings in one conversation: the ID with a card wins.
+            thread("+63 992 037 1891", &["other-id", "ana-id"]),
+            thread("+15550100123", &["ben-id"]),
+            thread("GLOBE", &[]),
+        ];
+        settle_contacts(&mut threads, &cards);
+        assert_eq!(threads[0].contact.as_deref(), Some("ana-id"));
+        assert_eq!(threads[1].contact.as_deref(), Some("ana-id"));
+        assert_eq!(threads[2].contact.as_deref(), Some("ben-id"));
+        assert_eq!(threads[3].contact, None);
+    }
 }
