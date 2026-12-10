@@ -6,7 +6,7 @@ use std::{
 /// The bundle ID macOS gives pSMS.app.
 #[cfg(unix)]
 pub const BUNDLE_ID: &str = "dev.papamo.psms";
-/// Whether macOS launched this as pSMS.app. Updated versions run from pVault's data folder, not
+/// Whether macOS launched this as pSMS.app. Updated versions run from pSMS's data folder, not
 /// the bundle, so this follows the bundle ID macOS sets for an app it opens, which carries
 /// through the launcher's hand-off to the active version.
 #[cfg(unix)]

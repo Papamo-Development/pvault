@@ -5,7 +5,7 @@ Unicode true
 !ifndef BIN_DIR
   !error "Pass /DBIN_DIR with the absolute directory containing both release executables"
 !endif
-Name "pVault"
+Name "pSMS"
 OutFile "${BIN_DIR}\psms-windows-x64-setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\Papamo SMS"
 RequestExecutionLevel user
@@ -23,12 +23,12 @@ UninstallIcon "..\..\assets\psms.ico"
 
 Function .onInit
   ${IfNot} ${RunningX64}
-    MessageBox MB_ICONSTOP "pVault requires 64-bit Windows."
+    MessageBox MB_ICONSTOP "pSMS requires 64-bit Windows."
     Abort
   ${EndIf}
 FunctionEnd
 
-Section "pVault"
+Section "pSMS"
   SetShellVarContext current
   SetOutPath "$INSTDIR"
   IfFileExists "$INSTDIR\psms.exe" 0 +2
@@ -40,7 +40,7 @@ Section "pVault"
   CreateShortcut "$DESKTOP\pSMS.lnk" "$INSTDIR\psms-desktop.exe"
   CreateDirectory "$SMPROGRAMS\Papamo SMS"
   CreateShortcut "$SMPROGRAMS\Papamo SMS\pSMS.lnk" "$INSTDIR\psms-desktop.exe"
-  WriteRegStr HKCU "${ARP}" "DisplayName" "pVault"
+  WriteRegStr HKCU "${ARP}" "DisplayName" "pSMS"
   WriteRegStr HKCU "${ARP}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${ARP}" "Publisher" "Papamo Software"
   WriteRegStr HKCU "${ARP}" "DisplayIcon" "$INSTDIR\psms-desktop.exe"

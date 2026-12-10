@@ -22,9 +22,9 @@ for original, field in zip(actions[:3], ("endpoint", "token", "key")):
         "WFSerializationType":"WFTextTokenString", "Value":{"string":"\ufffc",
         "attachmentsByRange":{"{0, 1}":ref(value,"Dictionary Value")["Value"]}}}
     prefix.extend((value,original))
-workflow["WFWorkflowName"] = "pVault Capture"
+workflow["WFWorkflowName"] = "pSMS Capture"
 workflow["WFWorkflowActions"] = prefix + actions[3:]
 workflow["WFWorkflowImportQuestions"] = [{"ActionIndex":0,"Category":"Parameter",
     "ParameterKey":"WFTextActionText","DefaultValue":"",
-    "Text":"Paste the private phone setup copied from pVault."}]
+    "Text":"Paste the private phone setup copied from pSMS."}]
 (root/"examples/pSMS-Capture.shortcut").write_bytes(plistlib.dumps(workflow,fmt=plistlib.FMT_BINARY,sort_keys=False))

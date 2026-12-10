@@ -41,7 +41,7 @@ pub struct Thread {
     pub contacts: Vec<String>,
     pub items: Vec<Mail>,
     /// A conversation from Messages: its opaque ID and sealed details (members, and the
-    /// identifier pVault for Mac sends to).
+    /// identifier pSMS for Mac sends to).
     pub chat: Option<(String, serde_json::Value)>,
 }
 /// A stored message as the inbox lists it: ID, how it's sealed, the sealed body, times, flags,
@@ -250,7 +250,12 @@ pub fn group(
         let (sender, text, outgoing) =
             content.unwrap_or_else(|| ("Encrypted message".into(), r.body.clone(), false));
         // Setup checks prove the Shortcut works; they count toward phone health, not as a chat.
-        if sender == "pVault setup" || sender == "pVault probe" {
+        // The pVault spellings came from apps named pVault (0.1.34 to 0.1.36); the shortcut sends
+        // "pSMS setup".
+        if matches!(
+            sender.as_str(),
+            "pSMS setup" | "pSMS probe" | "pVault setup" | "pVault probe"
+        ) {
             continue;
         }
         // Group chats get their own thread; one-to-one texts stay with the person, so copies

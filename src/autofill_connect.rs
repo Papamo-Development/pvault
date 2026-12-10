@@ -1,6 +1,6 @@
-//! pAutofill asks the pVault app on this computer for a connection, and the app asks you.
+//! pAutofill asks the pSMS app on this computer for a connection, and the app asks you.
 //! Only a browser extension can start a request (websites can't send an extension Origin), and
-//! nothing is handed over until you click Allow in pVault. The app then leaves a browser token and
+//! nothing is handed over until you click Allow in pSMS. The app then leaves a browser token and
 //! the archive key here once, for that extension to collect.
 use crate::Archive;
 use axum::{
@@ -16,7 +16,7 @@ pub const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS autofill_requests(
     id TEXT PRIMARY KEY NOT NULL, origin TEXT NOT NULL, created INTEGER NOT NULL DEFAULT (unixepoch()),
     status TEXT NOT NULL DEFAULT 'waiting' CHECK(status IN ('waiting','approved','denied')),
     grant TEXT)";
-/// How long a request waits for you in pVault.
+/// How long a request waits for you in pSMS.
 const WAIT_SECS: i64 = 300;
 
 /// The extension that's asking, from its Origin. Web pages can't send these.

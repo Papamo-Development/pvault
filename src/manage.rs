@@ -54,7 +54,7 @@ pub enum Action {
         #[command(subcommand)]
         command: Cloud,
     },
-    /// Queue a text for your sending device (pVault for Mac today) and check on it.
+    /// Queue a text for your sending device (pSMS for Mac today) and check on it.
     Outbox {
         #[command(subcommand)]
         command: Outbox,
@@ -62,7 +62,7 @@ pub enum Action {
 }
 #[derive(Subcommand)]
 pub enum Cloud {
-    /// Connect with a papamo.dev computer token (Settings → Reply from anywhere in pVault for Mac
+    /// Connect with a papamo.dev computer token (Settings → Reply from anywhere in pSMS for Mac
     /// creates one, or POST /free/v1/computers).
     Connect {
         #[arg(long)]
@@ -210,7 +210,7 @@ pub enum Inbox {
         #[arg(long)]
         key_file: Option<PathBuf>,
     },
-    /// Group chats and conversations from pVault for Mac, with their titles and members.
+    /// Group chats and conversations from pSMS for Mac, with their titles and members.
     Chats {
         #[arg(long)]
         key_file: PathBuf,

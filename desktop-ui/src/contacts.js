@@ -1,4 +1,4 @@
-// Reads this Mac's Contacts for pVault: names, company, job title, labelled numbers and emails,
+// Reads this Mac's Contacts for pSMS: names, company, job title, labelled numbers and emails,
 // and the thumbnail photo. Prints JSON; nothing leaves the Mac from here.
 ObjC.import('Contacts');
 function run() {

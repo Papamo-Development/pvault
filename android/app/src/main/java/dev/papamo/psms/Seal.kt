@@ -9,7 +9,7 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * The pVault upload format, shared with the iPhone shortcut and pVault for Mac: a record is JSON
+ * The pSMS upload format, shared with the iPhone shortcut and pSMS for Mac: a record is JSON
  * sealed with AES-256-GCM under the archive key, sent as base64 of nonce (12 bytes) followed by
  * ciphertext and tag. The server stores it without being able to read it.
  */

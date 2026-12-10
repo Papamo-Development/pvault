@@ -368,7 +368,7 @@ pub async fn switch(path: &Path, engine: Engine, file: &Path) -> Result<()> {
     }
     src.commit()?;
     println!(
-        "Destination committed and verified on a new connection. Start pVault and verify /readyz before retiring the previous SQLite archive. The source file was retained."
+        "Destination committed and verified on a new connection. Start pSMS and verify /readyz before retiring the previous SQLite archive. The source file was retained."
     );
     Ok(())
 }

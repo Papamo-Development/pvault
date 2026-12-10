@@ -5,7 +5,7 @@ mode=${1:-mac}
 case "$mode" in mac|iphone|ipad|sign-only) ;; --help|-h) usage; exit 0 ;; *) usage; exit 2 ;; esac
 [[ "$(uname -s)" == Darwin ]] || { echo "Run this launcher on macOS." >&2; exit 1; }
 root="$(cd "$(dirname "$0")/.." && pwd)"
-out="${PSMS_CAPTURE_DIR:-$HOME/Downloads/pVault-capture}"
+out="${PSMS_CAPTURE_DIR:-$HOME/Downloads/pSMS-capture}"
 mkdir -p "$out"
 stage="$(mktemp -d)"
 trap 'rm -f "$stage/pSMS-Capture.shortcut"; rmdir "$stage"' EXIT

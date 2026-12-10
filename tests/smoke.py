@@ -260,7 +260,7 @@ class ArchiveTest(unittest.TestCase):
                 self.assertEqual(self.request("POST",result,owner,{"status":"sent"})[0],204)
                 self.assertEqual(self.request("POST",result,owner,{"status":"sent"})[0],409)
                 self.assertEqual(self.request("GET","/outbox/"+queued["id"],owner)[1]["status"],"sent")
-                # A paired phone (pVault for Android) claims and reports with its upload token.
+                # A paired phone (pSMS for Android) claims and reports with its upload token.
                 # Its claim can wait: it returns as soon as a text is queued.
                 self.assertEqual(self.request("POST","/outbox/claim","x"*64)[0],401)
                 import threading

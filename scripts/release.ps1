@@ -67,7 +67,7 @@ Write-Host "Publishing ${tag}: built here: $built; the rest on Actions..."
 Run git @("push", "-q", "origin", "main")
 Run git @("tag", $tag)
 Run git @("push", "-q", "origin", $tag)
-Run gh @("release", "create", $tag, "--draft", "--verify-tag", "--generate-notes", "--title", "pVault $tag")
+Run gh @("release", "create", $tag, "--draft", "--verify-tag", "--generate-notes", "--title", "pSMS $tag")
 Run gh (@("release", "upload", $tag) + $uploads)
 Run gh @("workflow", "run", "build.yml", "--ref", "main", "-f", "tag=$tag", "-f", "skip=$built")
 Start-Sleep 5

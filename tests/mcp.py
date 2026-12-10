@@ -54,7 +54,7 @@ with tempfile.TemporaryDirectory() as root:
   queued=tool(20,"send_message",{"to":"+15550100","body":"On my way"});assert queued["status"]=="queued"
   assert tool(21,"outbox_status",{"id":queued["id"]})["status"]=="queued"
   cliq=json.loads(manage("outbox","send","+15550101","See you"));assert json.loads(manage("outbox","status",cliq["id"]))["status"]=="queued"
-  # Group chats, tapbacks and files from pVault for Mac, sealed like messages.
+  # Group chats, tapbacks and files from pSMS for Mac, sealed like messages.
   chat="c"*32;gid=str(uuid.uuid4())
   with sqlite3.connect(db) as d:
    d.execute("INSERT INTO chats(id,envelope) VALUES(?,?)",(chat,seal({"title":"Lunch crew","group":True,"members":["+15550142","+15550187"],"identifier":"iMessage;+;chat777"})))
@@ -68,6 +68,19 @@ with tempfile.TemporaryDirectory() as root:
   found=tool(23,"search_messages",{"chat":chat})["messages"];assert [m["id"] for m in found]==[gid]
   assert found[0]["text"]=="Look at this one" and found[0]["edited"] is True and found[0]["reactions"]==[{"kind":"love","from":"me"}] and found[0]["attachments"][0]["name"]=="IMG_1.png" and found[0]["thread"]==chat
   saved=tool(24,"save_attachment",{"id":gid,"directory":root});assert Path(saved["saved"]).read_bytes()==b'"photo bytes"'
+  # One number written two ways: two contact IDs, one card, one history.
+  spelled={"+63 992 037 1891":"Are you free?","+639920371891":"See you at six"};ids={}
+  with sqlite3.connect(db) as d:
+   for sender,text in spelled.items():
+    m=str(uuid.uuid4());c=hashlib.sha256(f"psms-contact-v1\n{sender}\n{key}".encode()).hexdigest();ids[sender]=(m,c)
+    d.execute("INSERT INTO messages(id,sender,body) VALUES(?,'papamo:encrypted:v1',?)",(m,seal({"sender":sender,"body":text})))
+    d.execute("INSERT INTO contacts(id) VALUES(?)",(c,));d.execute("INSERT INTO message_contacts VALUES(?,?)",(m,c))
+   d.execute("INSERT INTO contact_cards(contact_id,phone_card,phone_updated_at) VALUES(?,?,unixepoch())",(ids["+63 992 037 1891"][1],seal({"fn":"Ana Cruz","tel":"+63 992 037 1891"})))
+  d.close()
+  both=tool(25,"contact_history",{"sender":"+639920371891"})
+  assert sorted(m["text"] for m in both["messages"])==sorted(spelled.values()) and len(both["contacts"])==2,both
+  assert tool(26,"get_message",{"id":ids["+639920371891"][0]})["contact"]["name"]=="Ana Cruz"
+  assert [m["text"] for m in tool(27,"search_messages",{"sender":"09920371891"})["messages"]]!=[]
   assert json.loads(manage("inbox","chats","--key-file",str(kf)))["chats"][0]["members"]==["+15550142","+15550187"]
   health=tool(25,"phone_health",{});assert "summary" in health and health["phones"][0]["id"]=="phone"
   assert json.loads(manage("health"))["summary"]==health["summary"]

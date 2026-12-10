@@ -1,8 +1,8 @@
-# Sync two pVault archives
+# Sync two pSMS archives
 
-Use sync if you want a second computer to hold a readable copy of encrypted messages from your first one. Both computers need pVault. Choose one as the receiver and keep receiving phones pointed at their original archive. Your phone continues saving locally even when the receiver is offline.
+Use sync if you want a second computer to hold a readable copy of encrypted messages from your first one. Both computers need pSMS. Choose one as the receiver and keep receiving phones pointed at their original archive. Your phone continues saving locally even when the receiver is offline.
 
-1. On the **receiver**, expose its pVault service at an HTTPS address accessible from the sender (a reverse proxy or stable tunnel works). Allow requests up to 2 MiB on the `/internal/sync/` path. Choose a unique source name for each sending archive, such as `home`.
+1. On the **receiver**, expose its pSMS service at an HTTPS address accessible from the sender (a reverse proxy or stable tunnel works). Allow requests up to 2 MiB on the `/internal/sync/` path. Choose a unique source name for each sending archive, such as `home`.
 2. On the receiver, run the command below. Transfer the resulting file privately to the sender. It contains a credential that can write replica data for this source.
 
    ```sh

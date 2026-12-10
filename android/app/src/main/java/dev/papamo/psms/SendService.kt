@@ -24,7 +24,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Sends texts queued in pVault through this phone's SIM. For each paired archive with sending on,
+ * Sends texts queued in pSMS through this phone's SIM. For each paired archive with sending on,
  * it holds one request open (`POST /outbox/claim?wait=25`) so a queued text arrives within
  * moments, sends it, and reports the result. Android requires a visible notification for work
  * that stays running.
@@ -44,7 +44,7 @@ class SendService : Service() {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL, "Sending texts", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "Shown while pVault can send texts queued in your inbox."
+                description = "Shown while pSMS can send texts queued in your inbox."
                 setShowBadge(false)
             },
         )
@@ -53,7 +53,7 @@ class SendService : Service() {
         )
         val notification = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("pVault can send texts")
+            .setContentTitle("pSMS can send texts")
             .setContentText("Texts queued in your inbox are sent from this phone.")
             .setContentIntent(open)
             .setOngoing(true)
@@ -118,7 +118,7 @@ class SendService : Service() {
                         Pairing.dropped(this, setup)
                         break
                     }
-                    Status.sendNote(this, id, "This server is too old to send from a phone. Update pVault on the server.")
+                    Status.sendNote(this, id, "This server is too old to send from a phone. Update pSMS on the server.")
                     if (!pause(300_000L)) return
                 }
                 403 -> {
@@ -126,7 +126,7 @@ class SendService : Service() {
                     break
                 }
                 404 -> {
-                    Status.sendNote(this, id, "This server is too old to send from a phone. Update pVault on the server.")
+                    Status.sendNote(this, id, "This server is too old to send from a phone. Update pSMS on the server.")
                     if (!pause(300_000L)) return
                 }
                 else -> {
@@ -162,7 +162,7 @@ class SendService : Service() {
         val failure = when {
             request == null -> "This phone could not open the text. Pair it again with the archive's setup."
             to.isEmpty() || text.isEmpty() -> "The text had no recipient or no words."
-            to.contains(";") -> "Group chats from Messages can only be sent by pVault for Mac."
+            to.contains(";") -> "Group chats from Messages can only be sent by pSMS for Mac."
             else -> send(id, to, text)
         }
         if (failure == null) {
@@ -221,7 +221,7 @@ class SendService : Service() {
             try {
                 manager.sendMultipartTextMessage(to, null, parts, intents, null)
             } catch (_: SecurityException) {
-                return "Allow pVault to send SMS in this phone's settings."
+                return "Allow pSMS to send SMS in this phone's settings."
             } catch (_: Exception) {
                 return "This phone rejected the number or the text."
             }

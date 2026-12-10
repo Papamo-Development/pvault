@@ -1,5 +1,5 @@
-"""Create pVault Check-in: a tiny Shortcut for a daily Time of Day automation. It reads the same
-private phone setup as pVault Capture and tells the inbox the phone is still running pVault, so the
+"""Create pSMS Check-in: a tiny Shortcut for a daily Time of Day automation. It reads the same
+private phone setup as pSMS Capture and tells the inbox the phone is still running pSMS, so the
 inbox can warn when iOS turns automations off."""
 from pathlib import Path
 import copy
@@ -31,7 +31,7 @@ params["WFHTTPMethod"] = "POST"
 params["WFHTTPBodyType"] = "JSON"
 params["WFJSONValues"] = {"WFSerializationType": "WFDictionaryFieldValue", "Value": {"WFDictionaryFieldValueItems": []}}
 workflow = {k: v for k, v in capture.items() if k not in ("WFWorkflowActions", "WFWorkflowInputContentItemClasses")}
-workflow["WFWorkflowName"] = "pVault Check-in"
+workflow["WFWorkflowName"] = "pSMS Check-in"
 workflow["WFWorkflowActions"] = prefix + [replace, post]
 workflow["WFWorkflowInputContentItemClasses"] = []
 (root / "examples/pSMS-Check-in.shortcut").write_bytes(plistlib.dumps(workflow, fmt=plistlib.FMT_BINARY, sort_keys=False))

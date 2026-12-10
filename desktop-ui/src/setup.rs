@@ -48,7 +48,7 @@ impl Dashboard {
             .child(self.caption("Archive storage"))
             .child(choices);
         if let Some(engine) = self.storage_engine {
-            section=section.child(self.caption("Use a private connection file for an empty database. pVault copies and verifies your archive and keeps the original SQLite file.")).child(Input::new(&self.storage_file)).child(button("activate","Verify and switch").disabled(self.migrating).on_click(cx.listener(move|s,_,_,cx|{
+            section=section.child(self.caption("Use a private connection file for an empty database. pSMS copies and verifies your archive and keeps the original SQLite file.")).child(Input::new(&self.storage_file)).child(button("activate","Verify and switch").disabled(self.migrating).on_click(cx.listener(move|s,_,_,cx|{
                 let file=s.storage_file.read(cx).value().trim().to_string();
                 if file.is_empty(){s.notice="Enter the path to your connection file.".into();cx.notify();return;}
                 let path=s.path.clone();
@@ -61,7 +61,7 @@ impl Dashboard {
                         s.migrating=false;
                         if result.is_ok_and(|o|o.status.success()) {
                             if cli(&s.path).and_then(|mut cmd|cmd.arg("desktop").spawn()).is_ok(){cx.quit();return;}
-                            s.notice="Migration verified. Reopen pVault to load the new database.".into();
+                            s.notice="Migration verified. Reopen pSMS to load the new database.".into();
                         } else {s.notice="Could not activate the database. Check the connection file and run psms storage status. The source archive was retained.".into();}
                         cx.notify();
                     });
@@ -127,7 +127,7 @@ impl Dashboard {
             .border_r_1()
             .border_color(self.color(0xd9dfe7))
             .child(img(self.logo.clone()).size(px(48.)))
-            .child(self.heading("Set up pVault"));
+            .child(self.heading("Set up pSMS"));
         for (i, label) in steps.iter().enumerate() {
             let active = i == self.step as usize;
             let reachable = i as u8 <= self.reached.max(self.step);

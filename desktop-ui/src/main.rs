@@ -42,7 +42,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 const INK: u32 = 0x20232b;
 const MUTED: u32 = 0x586373;
 const BLUE: u32 = 0x2366c9;
-/// What the interface calls the computer pVault runs on.
+/// What the interface calls the computer pSMS runs on.
 pub(crate) const THIS_COMPUTER: &str = if cfg!(target_os = "macos") {
     "this Mac"
 } else if cfg!(windows) {
@@ -57,7 +57,7 @@ pub(crate) const THIS_COMPUTER_CAP: &str = if cfg!(target_os = "macos") {
 } else {
     "This computer"
 };
-/// Replies send through Messages, so only pVault for Mac offers them.
+/// Replies send through Messages, so only pSMS for Mac offers them.
 pub(crate) const READ_OR_REPLY: &str = if replies::SUPPORTED {
     "read and reply"
 } else {
@@ -210,7 +210,7 @@ fn button(id: &'static str, label: &'static str) -> Button {
     b.icon(icon)
 }
 impl Dashboard {
-    /// Installs the downloaded update and restarts pVault.
+    /// Installs the downloaded update and restarts pSMS.
     fn apply_update(&mut self, cx: &mut Context<Self>) {
         let Some(selected) = self.update.clone() else {
             return;
@@ -279,7 +279,7 @@ impl Dashboard {
                     }
                     Ok(v) => {
                         s.update_status = format!(
-                            "Version {v} is ready. Restart now or reopen pVault to apply it."
+                            "Version {v} is ready. Restart now or reopen pSMS to apply it."
                         );
                         s.update = Some(v);
                         if s.auto_update {
@@ -404,9 +404,9 @@ impl Dashboard {
                         .ok_or_else(|| "papamo.dev didn't issue a browser token.".to_string())
                 }),
             (None, Some(key), Some(api)) => app_tokens::issue(&self.db, "browser", Some(7))
-                .map(|t| serde_json::json!({"token": t, "key": key, "server": api.base(), "username": "pVault on this computer"}))
+                .map(|t| serde_json::json!({"token": t, "key": key, "server": api.base(), "username": "pSMS on this computer"}))
                 .map_err(|_| "Could not create a browser token.".to_string()),
-            (None, None, _) => Err("Unlock pVault first, then choose Connect in the extension again.".into()),
+            (None, None, _) => Err("Unlock pSMS first, then choose Connect in the extension again.".into()),
             (None, Some(_), None) => Err("Start the archive service, then choose Connect in the extension again.".into()),
         };
         match grant {
@@ -495,7 +495,7 @@ impl Dashboard {
                         })
                         .collect();
                     let path = dir.join(if safe.is_empty() {
-                        "pVault file".into()
+                        "pSMS file".into()
                     } else {
                         safe
                     });
@@ -660,7 +660,7 @@ impl Dashboard {
             Err(_) => self.notice = "Could not read this archive. Refresh to try again.".into(),
         }
     }
-    /// Notifies once for each text that arrives while pVault is open. The first look at an
+    /// Notifies once for each text that arrives while pSMS is open. The first look at an
     /// inbox only records what is already there.
     fn announce_new(&mut self) {
         // Wait for a loaded inbox, so the first page isn't mistaken for new texts.
@@ -716,7 +716,7 @@ impl Dashboard {
             } else if !alerts || cfg!(target_os = "macos") {
                 // On a Mac, Messages already notifies for every text.
             } else if locked {
-                otp::alert(&id, "New text", "Unlock pVault to read it.", None);
+                otp::alert(&id, "New text", "Unlock pSMS to read it.", None);
             } else {
                 let body: String = text.chars().take(180).collect();
                 otp::alert(&id, &name, &body, photo.as_ref());
@@ -1214,7 +1214,7 @@ impl Dashboard {
         }
         cx.notify();
     }
-    /// Queues the typed reply to send later, like BlueBubbles' scheduled messages. pVault for Mac
+    /// Queues the typed reply to send later, like BlueBubbles' scheduled messages. pSMS for Mac
     /// sends it from the outbox when it is due, even if this window is closed.
     fn schedule_reply(&mut self, at: i64, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.reply.read(cx).value().trim().to_string();
@@ -2152,7 +2152,7 @@ impl Dashboard {
                             .is_some_and(|(_, d)| d["identifier"].is_string()))
             });
         let hint = if !replies::SUPPORTED {
-            "Replies need pVault for Mac, which sends through the Messages app."
+            "Replies need pSMS for Mac, which sends through the Messages app."
         } else if self.session_key.is_none() {
             "Unlock the archive to reply."
         } else {
@@ -2356,7 +2356,7 @@ impl Render for Dashboard {
                     .px_4()
                     .py_2()
                     .items_center()
-                    .child(format!("pVault {version} is ready to install."))
+                    .child(format!("pSMS {version} is ready to install."))
                     .child(
                         button("apply-update", "Restart to update")
                             .disabled(self.updating)
@@ -2406,7 +2406,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         s.push(ext);
         PathBuf::from(s)
     };
-    // One pVault window per archive. A second launch asks the running one to come forward
+    // One pSMS window per archive. A second launch asks the running one to come forward
     // (and open Settings if that's what was asked for), then quits.
     let show_request = suffix(".window.show");
     let instance = std::fs::File::create(suffix(".window.lock"))?;
@@ -2511,7 +2511,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size, cx))),
                     titlebar: Some(TitlebarOptions {
-                        title: Some("pVault".into()),
+                        title: Some("pSMS".into()),
                         ..Default::default()
                     }),
                     ..Default::default()
@@ -2715,12 +2715,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         .spawn(async move {
                                             let db = Connection::open(&settings).map_err(|_| "Could not open settings.".to_string())?;
                                             let stored = mac_messages::sync(&db, &key, &inbox)?;
-                                            // Texts that reached this Mac but not pVault: the iPhone automation may be off.
+                                            // Texts that reached this Mac but not pSMS: the iPhone automation may be off.
                                             if mac_messages::check_capture(&db, &key, &inbox).unwrap_or(0) > 0 {
                                                 otp::alert(
                                                     "capture-missed",
-                                                    "Your iPhone stopped sending texts to pVault",
-                                                    "A text reached this Mac but not pVault. On your iPhone, open Shortcuts → Automation and turn pVault Capture back on, set to Run Immediately.",
+                                                    "Your iPhone stopped sending texts to pSMS",
+                                                    "A text reached this Mac but not pSMS. On your iPhone, open Shortcuts → Automation and turn pSMS Capture back on, set to Run Immediately.",
                                                     None,
                                                 );
                                             }
@@ -2882,7 +2882,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     })
                 },
             )
-            .expect("could not create the native pVault window");
+            .expect("could not create the native pSMS window");
             cx.activate(true);
         });
     Ok(())

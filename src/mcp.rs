@@ -68,7 +68,8 @@ struct Contacts {
 struct History {
     /// An opaque, archive-specific contact ID returned by list_contacts.
     contact_id: Option<String>,
-    /// Alternatively, the exact sender ID or phone number as captured by the phone.
+    /// Alternatively, the sender ID or phone number. A phone number finds its texts however it
+    /// was written ("+63 992 037 1891", "+639920371891").
     sender: Option<String>,
     /// Message UUID cursor returned by the preceding history page.
     cursor: Option<String>,
@@ -177,6 +178,41 @@ impl Inbox {
         }
         out
     }
+    /// Contact IDs whose texts came from this number (a [`crate::cards::phone_key`]), found by
+    /// opening the newest text of each contact. Looks through at most 2,000 contacts.
+    async fn ids_for_number(&self, number: &str) -> Result<Vec<String>, String> {
+        let mut found = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..20 {
+            let mut params = vec![
+                ("limit".into(), "100".into()),
+                ("include".into(), "messages".into()),
+            ];
+            if let Some(c) = &cursor {
+                params.push(("cursor".into(), c.clone()));
+            }
+            let page = self.get("/contacts", &params).await?;
+            for c in page["contacts"].as_array().into_iter().flatten() {
+                let first = c["messages"]["messages"].as_array().and_then(|m| m.first());
+                let sender = first.map(|m| self.view(m.clone()));
+                if sender
+                    .as_ref()
+                    .and_then(|m| m["sender"].as_str())
+                    .and_then(crate::cards::phone_key)
+                    .as_deref()
+                    == Some(number)
+                    && let Some(id) = c["id"].as_str()
+                {
+                    found.push(id.to_string());
+                }
+            }
+            match page["next_cursor"].as_str() {
+                Some(next) => cursor = Some(next.to_string()),
+                None => break,
+            }
+        }
+        Ok(found)
+    }
     /// Adds the sender's contact card to a decrypted message: the card for this exact sender, or
     /// the one that lists the same number written another way.
     fn named(&self, mut entry: Value, cards: &std::collections::HashMap<String, Value>) -> Value {
@@ -213,9 +249,52 @@ impl Inbox {
 #[tool_router]
 impl Inbox {
     #[tool(
-        description = "Look up a contact's archived messages using its private contact ID or exact sender. Sender lookup computes the ID locally with the shortcut key. Follow next_cursor for more."
+        description = "Look up a contact's archived messages using its private contact ID or sender. Sender lookup computes the ID locally with the shortcut key; a phone number also finds the texts from other spellings of it. Follow next_cursor for more."
     )]
     async fn contact_history(&self, Parameters(q): Parameters<History>) -> Result<String, String> {
+        // A phone number written another way has its own contact ID, so a first page by number
+        // gathers every ID whose texts came from the same number.
+        if q.cursor.is_none()
+            && let Some(sender) = q.sender.as_deref().filter(|_| q.contact_id.is_none())
+            && let Some(number) = crate::cards::phone_key(sender)
+        {
+            let key = self
+                .key
+                .as_deref()
+                .ok_or("Sender lookup requires --key-file.")?;
+            let mut ids = vec![crate::contact_id(sender, key)];
+            ids.extend(self.ids_for_number(&number).await?);
+            ids.dedup();
+            let cards = self.cards().await;
+            let (mut messages, mut contacts) = (Vec::new(), Vec::new());
+            for id in ids {
+                let page = self
+                    .get(
+                        &format!("/contacts/{id}/messages"),
+                        &[("limit".into(), "25".into())],
+                    )
+                    .await;
+                let Ok(mut page) = page else { continue };
+                let items = page["messages"]
+                    .as_array_mut()
+                    .map(std::mem::take)
+                    .unwrap_or_default();
+                if items.is_empty() {
+                    continue;
+                }
+                self.check_key(&Value::Array(items.clone()))?;
+                messages.extend(items.into_iter().map(|m| self.named(self.view(m), &cards)));
+                contacts.push(json!({"contact_id": id, "next_cursor": page["next_cursor"]}));
+            }
+            messages.sort_by_key(|m| m["archived_at"].as_i64().unwrap_or_default());
+            return Ok(json!({
+                "messages": messages,
+                "contacts": contacts,
+                "next_cursor": null,
+                "note": "Texts from every spelling of this number. For more, call contact_history with a contact_id and its next_cursor.",
+            })
+            .to_string());
+        }
         let id = match (q.contact_id, q.sender) {
             (Some(id), None) if id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()) => {
                 id.to_ascii_lowercase()
@@ -418,7 +497,7 @@ impl Inbox {
         Ok(json!({"id": id, "reset": true}).to_string())
     }
     #[tool(
-        description = "Queue a text message to a phone number, email, or a group chat's send_to from list_chats. pVault for Mac sends it through Messages, at send_at or after delay_minutes when given, and keeps the sent copy in the archive. Returns an outbox ID; check it with outbox_status. Only send what the user asked you to send."
+        description = "Queue a text message to a phone number, email, or a group chat's send_to from list_chats. pSMS for Mac sends it through Messages, at send_at or after delay_minutes when given, and keeps the sent copy in the archive. Returns an outbox ID; check it with outbox_status. Only send what the user asked you to send."
     )]
     async fn send_message(&self, Parameters(q): Parameters<Outgoing>) -> Result<String, String> {
         Ok(self
@@ -434,7 +513,7 @@ impl Inbox {
             .to_string())
     }
     #[tool(
-        description = "List conversations from pVault for Mac: group chats with their titles and members. Use a chat's id with search_messages' chat filter, and its send_to with send_message to reply in that group."
+        description = "List conversations from pSMS for Mac: group chats with their titles and members. Use a chat's id with search_messages' chat filter, and its send_to with send_message to reply in that group."
     )]
     async fn list_chats(&self) -> Result<String, String> {
         let key = self.key()?;
@@ -474,7 +553,7 @@ impl Inbox {
         Ok(json!({"saved": path, "bytes": bytes.len()}).to_string())
     }
     #[tool(
-        description = "Check whether the user's iPhone is still sending texts to pVault: its last text, daily check-in, any text pVault for Mac saw that the phone never sent, and a warning with how to fix it when iOS seems to have turned the automation off."
+        description = "Check whether the user's iPhone is still sending texts to pSMS: its last text, daily check-in, any text pSMS for Mac saw that the phone never sent, and a warning with how to fix it when iOS seems to have turned the automation off."
     )]
     async fn phone_health(&self) -> Result<String, String> {
         let mut health = self.get("/health", &[]).await?;

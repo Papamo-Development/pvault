@@ -130,7 +130,7 @@ pub fn setup(db: &FilePath, cmd: Command) -> Result<(), AnyError> {
             };
             verified(&p)?;
             write_new(&sidecar(db, ".sync-send"), &p)?;
-            println!("Source paired. A running pVault service picks it up within 15 seconds.");
+            println!("Source paired. A running pSMS service picks it up within 15 seconds.");
         }
         Command::Status => {
             println!("Receiving from {} source(s).", load_peers(db)?.len());

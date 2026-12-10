@@ -31,7 +31,7 @@ import android.widget.TextView
 import android.widget.Toast
 
 /**
- * The whole app: a list of the pVault servers this phone is paired with. Pairing starts in pVault
+ * The whole app: a list of the pSMS servers this phone is paired with. Pairing starts in pSMS
  * itself, on the web or a self-hosted server, which shows a code to scan; the code opens this
  * app. Reading messages happens there too, not here.
  */
@@ -113,7 +113,7 @@ class MainActivity : Activity() {
         intent.data = null
         val setup = Setup.parse(link, allowHttp = debuggable)
         if (setup == null) {
-            pairingError = "That pairing code is not complete. Open Connect a phone in pVault and scan it again."
+            pairingError = "That pairing code is not complete. Open Connect a phone in pSMS and scan it again."
             return
         }
         confirmPairing(setup)
@@ -124,8 +124,8 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle(if (again) "Pair with ${setup.host} again?" else "Pair with ${setup.host}?")
             .setMessage(
-                "Texts this phone receives will be copied to the pVault archive at ${setup.host}, sealed with its key. " +
-                    "Only continue if you opened this from your own pVault.",
+                "Texts this phone receives will be copied to the pSMS archive at ${setup.host}, sealed with its key. " +
+                    "Only continue if you opened this from your own pSMS.",
             )
             .setPositiveButton("Pair") { _, _ -> pair(setup) }
             .setNegativeButton("Cancel", null)
@@ -143,7 +143,7 @@ class MainActivity : Activity() {
         Queue.get(this).add(
             setup.id,
             Seal.upload(
-                setup.key, "pVault for Android",
+                setup.key, "pSMS for Android",
                 "Setup check: this phone can reach your inbox. Incoming texts will appear as their own conversations.",
                 System.currentTimeMillis(), outgoing = false,
             ),
@@ -189,18 +189,18 @@ class MainActivity : Activity() {
         val fresh = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         content = fresh
         val archives = Setup.all(this)
-        text("pVault", 28f, bold = true, top = 0)
+        text("pSMS", 28f, bold = true, top = 0)
         Pairing.notice(this)?.let { warn(text(it, top = 20)) }
         if (archives.isEmpty()) {
             text("No servers paired yet", 20f, bold = true, top = 28)
             text(
-                "Open your pVault inbox at papamo.dev/sms/inbox, or your self-hosted pVault, on a computer. " +
+                "Open your pSMS inbox at papamo.dev/sms/inbox, or your self-hosted pSMS, on a computer. " +
                     "Choose Connect a phone and scan the code with this phone's camera.",
             )
-            text("pVault then copies your texts to that archive, sealed with its key before they leave this phone.", 14f)
+            text("pSMS then copies your texts to that archive, sealed with its key before they leave this phone.", 14f)
         } else {
             if (!granted(Manifest.permission.RECEIVE_SMS)) {
-                warn(text("pVault needs permission to see incoming texts.", top = 20))
+                warn(text("pSMS needs permission to see incoming texts.", top = 20))
                 button("Allow SMS access") { askSms() }
                 if (askedSms) {
                     text("If Android says the setting is restricted: open App info, tap the menu in the top corner, choose Allow restricted settings, then come back and allow SMS.", 14f)
@@ -211,7 +211,7 @@ class MainActivity : Activity() {
             archives.forEach(::card)
             val power = getSystemService(PowerManager::class.java)
             if (Status.anySending(this) && !power.isIgnoringBatteryOptimizations(packageName)) {
-                text("Android may pause pVault to save battery, which delays texts you send. Let it run in the background.", 14f, top = 20)
+                text("Android may pause pSMS to save battery, which delays texts you send. Let it run in the background.", 14f, top = 20)
                 button("Keep running in the background") {
                     try {
                         @Suppress("BatteryLife")
@@ -274,7 +274,7 @@ class MainActivity : Activity() {
         )
         if (on) {
             if (!granted(Manifest.permission.SEND_SMS)) {
-                warn(text("pVault needs permission to send SMS.", 14f, top = 4, into = box))
+                warn(text("pSMS needs permission to send SMS.", 14f, top = 4, into = box))
                 button("Allow sending", top = 4, into = box) { askSend() }
             } else {
                 val sent = Status.lastSent(this, id)
@@ -295,7 +295,7 @@ class MainActivity : Activity() {
     /** For a server whose code cannot be scanned: paste the private phone setup it shows. */
     private fun pasteForm() {
         text("Paste the private phone setup", 18f, bold = true, top = 28)
-        text("Copy it from Connect a phone in pVault, or from your self-hosted server's pVault.json.", 14f, top = 4)
+        text("Copy it from Connect a phone in pSMS, or from your self-hosted server's pSMS.json.", 14f, top = 4)
         val field = EditText(this).apply {
             hint = "Private phone setup"
             setText(draft)
@@ -319,7 +319,7 @@ class MainActivity : Activity() {
             draft = field.text.toString()
             val setup = Setup.parse(draft, allowHttp = debuggable)
             if (setup == null) {
-                pairingError = "That is not a pVault phone setup. Copy it again, including the braces."
+                pairingError = "That is not a pSMS phone setup. Copy it again, including the braces."
                 render()
             } else {
                 pairingError = null

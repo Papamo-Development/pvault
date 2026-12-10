@@ -1,5 +1,5 @@
 mod recovery;
-// The first spelling that is set, even when explicitly empty: PVAULT_ (the new name), then PSMS_,
+// The first spelling that is set, even when explicitly empty: PVAULT_ (the umbrella name), then PSMS_,
 // then PAPAMO_. With none set, PSMS_, which the guides still document.
 #[macro_export]
 macro_rules! env_name {
@@ -248,7 +248,7 @@ fn contact_id(sender: &str, key: &str) -> String {
     )
 }
 
-/// True when pVault was started by double-clicking it rather than from a terminal.
+/// True when pSMS was started by double-clicking it rather than from a terminal.
 #[cfg(windows)]
 fn opened_without_terminal() -> bool {
     use windows_sys::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
@@ -409,7 +409,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             }
             daemon::init(&db_path, &cli.options)?;
             let settings = matches!(cli.command, Some(cli::Command::Settings));
-            // In pSMS.app, the window takes over this process so the Dock shows one pVault.
+            // In pSMS.app, the window takes over this process so the Dock shows one pSMS.
             #[cfg(unix)]
             if native::in_app_bundle() {
                 return Err(native::become_window(&db_path, settings).into());

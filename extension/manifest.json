@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "pAutofill",
   "version": "0.4.1",
-  "description": "Fill a verification code from your own encrypted pVault inbox.",
+  "description": "Fill a verification code from your own encrypted pSMS inbox.",
   "action": {
     "default_popup": "popup.html",
     "default_title": "pAutofill"

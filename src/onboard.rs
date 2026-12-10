@@ -56,7 +56,7 @@ pub fn prepare(
         ),
     )?;
     fs::write(
-        folder.join("pVault.json"),
+        folder.join("pSMS.json"),
         serde_json::to_vec(&serde_json::json!({"endpoint":endpoint,"token":token,"key":key}))?,
     )?;
     workflow.to_file_binary(folder.join("pSMS_Encrypted.shortcut"))?;
@@ -69,7 +69,7 @@ pub fn prepare(
         eprintln!("Saved pairing files. Could not open the public template in Shortcuts: {error}");
     }
     println!(
-        "Private shortcut, printable recovery kit and recovery key saved in {}. Keep the folder private. Import the shared pVault Capture shortcut, paste the private phone setup from pVault.json and enable the Message automation.",
+        "Private shortcut, printable recovery kit and recovery key saved in {}. Keep the folder private. Import the shared pSMS Capture shortcut, paste the private phone setup from pSMS.json and enable the Message automation.",
         folder.display()
     );
     Ok(())
@@ -78,7 +78,7 @@ pub fn prepare(
 #[cfg(target_os = "macos")]
 fn open_mobile_template(folder: &Path) -> std::io::Result<()> {
     use std::process::Command;
-    let template = folder.join("pVault-template.shortcut");
+    let template = folder.join("pSMS-template.shortcut");
     let signed = folder.join("pSMS-Capture.shortcut");
     fs::write(
         &template,

@@ -53,7 +53,7 @@ end run"#;
     let error = String::from_utf8_lossy(&out.stderr);
     Err(
         if error.contains("-1743") || error.contains("Not authorized") {
-            "Allow pVault to control Messages in System Settings → Privacy & Security → Automation."
+            "Allow pSMS to control Messages in System Settings → Privacy & Security → Automation."
                 .into()
         } else if error.contains("-1728")
             || error.contains("Can’t get account")
@@ -72,7 +72,7 @@ end run"#;
 }
 #[cfg(not(target_os = "macos"))]
 fn run(_: &str, _: &str, _: &str) -> Result<(), String> {
-    Err("Replies need pVault for Mac, which sends through the Messages app.".into())
+    Err("Replies need pSMS for Mac, which sends through the Messages app.".into())
 }
 pub const SUPPORTED: bool = cfg!(target_os = "macos");
 

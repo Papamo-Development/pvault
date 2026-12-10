@@ -1,4 +1,4 @@
-//! One-time codes from new texts. When a text with a verification code arrives, pVault shows a
+//! One-time codes from new texts. When a text with a verification code arrives, pSMS shows a
 //! native notification with **Copy code** and **Type code**. While the code is fresh (one
 //! minute), pressing Tab in any app types it instead of moving focus. Codes are kept in memory
 //! only and never logged.
@@ -7,7 +7,7 @@ use std::{collections::HashSet, sync::Mutex, time::Instant};
 /// How long Tab types the latest code.
 #[cfg(target_os = "macos")]
 const FRESH: std::time::Duration = std::time::Duration::from_secs(60);
-/// Texts older than this when pVault sees them are not announced.
+/// Texts older than this when pSMS sees them are not announced.
 pub const RECENT_SECS: i64 = 300;
 
 static ACTIVE: Mutex<Option<(String, Instant)>> = Mutex::new(None);
@@ -509,7 +509,7 @@ mod platform {
         #[cfg(not(target_os = "windows"))]
         {
             let mut cmd = std::process::Command::new("notify-send");
-            cmd.arg("--app-name=pVault");
+            cmd.arg("--app-name=pSMS");
             if let Some(p) = photo {
                 cmd.arg("--icon").arg(p);
             }

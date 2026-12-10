@@ -20,7 +20,7 @@ function show(pair){
   el("server").value=customServer;
 }
 el("mode").onclick=()=>{custom=false;status("");show(null)};
-el("self").onclick=()=>{custom=true;status("Enter the address and Browser autofill token from pVault Settings, and your recovery words.");show(null)};
+el("self").onclick=()=>{custom=true;status("Enter the address and Browser autofill token from pSMS Settings, and your recovery words.");show(null)};
 let currentTab;
 let blockedSites=[];
 let everywhere=false;
@@ -44,13 +44,13 @@ async function detect(){
   const {pair}=await api.storage.session.get("pair");
   show(pair);
   if(pair){status(everywhere?"Codes appear under verification code fields.":"Turn on autofill to fill codes on sign-in pages.");return}
-  // pVault running on this computer: the quickest way in, approved in the app.
+  // pSMS running on this computer: the quickest way in, approved in the app.
   try{
     const r=await fetch(local+"/.well-known/psms",{redirect:"error",signal:AbortSignal.timeout(1200)});
     if((await r.json()).service==="psms")el("here").hidden=false;
   }catch{}
   const {localAsk}=await api.storage.session.get("localAsk");
-  status(localAsk?.state==="waiting"?"Waiting for you to click Allow in pVault…":"");
+  status(localAsk?.state==="waiting"?"Waiting for you to click Allow in pSMS…":"");
 }
 el("account").onclick=async()=>{
   try {
@@ -105,7 +105,7 @@ el("enable").onclick=async()=>{
   }catch{status("Could not change this site. Try again.")}
 };
 el("mode").disabled=el("server").disabled=el("connect").disabled=el("enable").disabled=true;
-detect().catch(()=>status("Open Settings in pVault to connect.")).finally(()=>{
+detect().catch(()=>status("Open Settings in pSMS to connect.")).finally(()=>{
   el("mode").disabled=el("server").disabled=el("connect").disabled=el("enable").disabled=false;
 });
 
@@ -114,14 +114,14 @@ el("local").onclick=async()=>{
     // The app may hand over a papamo.dev inbox, so ask for it now while there's a click.
     await api.permissions.request({origins:["https://na.sms.papamo.dev/*"]}).catch(()=>false);
     if(!await api.runtime.sendMessage({type:"psms:local-connect"}))throw Error();
-    status("Click Allow in pVault to finish.");
-  }catch{status("Could not reach pVault on this computer. Open it and try again.")}
+    status("Click Allow in pSMS to finish.");
+  }catch{status("Could not reach pSMS on this computer. Open it and try again.")}
 };
 // Connected (or refused) while the popup is open: show it straight away.
 api.storage.onChanged.addListener(async(changes,area)=>{
   if(area!=="session")return;
   if(changes.pair?.newValue){show(changes.pair.newValue);status("Connected. Codes appear under verification code fields.")}
   const ask=changes.localAsk?.newValue;
-  if(ask?.state==="denied")status("pVault didn't allow it. Choose Connect again to retry.");
-  if(ask?.state==="expired")status("No answer from pVault. Choose Connect again.");
+  if(ask?.state==="denied")status("pSMS didn't allow it. Choose Connect again to retry.");
+  if(ask?.state==="expired")status("No answer from pSMS. Choose Connect again.");
 });

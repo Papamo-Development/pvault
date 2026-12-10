@@ -81,7 +81,7 @@ fn executable(name: &str) -> String {
     format!("{name}{}", std::env::consts::EXE_SUFFIX)
 }
 /// Copies the active version into pSMS.app when this is the app's own launcher, so macOS
-/// treats the window as pVault: its notifications with buttons, its Dock icon, and the
+/// treats the window as pSMS: its notifications with buttons, its Dock icon, and the
 /// permissions granted to it. Both programs are copied before either replaces the old one,
 /// then the app is signed again. Returns the app's updated CLI, or None to run the version
 /// from the updates folder instead (an app the user cannot write to, or another launch is
@@ -280,7 +280,7 @@ async fn apply(
     };
     if version <= stable(CURRENT)? || active(&root)?.is_some_and(|v| v >= version) {
         if !opts.prepare {
-            println!("pVault is up to date ({CURRENT}).")
+            println!("pSMS is up to date ({CURRENT}).")
         }
         return Ok(());
     }
@@ -297,7 +297,7 @@ async fn apply(
     }
     let metadata = verified_manifest(&manifest, &sig, &version)?;
     if opts.check {
-        println!("pVault {version} is available.");
+        println!("pSMS {version} is available.");
         return Ok(());
     }
     let temp = tempfile::tempdir_in(&root)?;
@@ -352,7 +352,7 @@ async fn apply(
         return Err(e.into());
     }
     let restart_window = reopen && opts.restart.is_some();
-    // pSMS.app reopens through macOS, so the Dock shows one pVault: after a moment, once this
+    // pSMS.app reopens through macOS, so the Dock shows one pSMS: after a moment, once this
     // window has quit and released the one-window lock.
     #[cfg(target_os = "macos")]
     if restart_window && crate::native::in_app_bundle() {
@@ -375,7 +375,7 @@ async fn apply(
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()?;
-        println!("Updated pVault to {version}.");
+        println!("Updated pSMS to {version}.");
         return Ok(());
     }
     if restart_window || running {
@@ -388,10 +388,10 @@ async fn apply(
             .stderr(std::process::Stdio::null())
             .status()?;
         if !status.success() {
-            return Err("Update installed; could not restart pVault".into());
+            return Err("Update installed; could not restart pSMS".into());
         }
     }
-    println!("Updated pVault to {version}.");
+    println!("Updated pSMS to {version}.");
     Ok(())
 }
 #[cfg(test)]

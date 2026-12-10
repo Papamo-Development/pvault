@@ -265,7 +265,7 @@ impl Dashboard {
         if !replies::SUPPORTED {
             return view.child(self.setting_row(
                 "Reply from anywhere",
-                "Needs pVault for Mac, which sends through Messages",
+                "Needs pSMS for Mac, which sends through Messages",
                 div(),
             ));
         }
@@ -397,7 +397,7 @@ impl Dashboard {
                 }
                 // Start with the Mac, so texts queued while it was off go out when it is back.
                 let _ = login::set(true);
-                self.notice = "This Mac now sends the texts you queue, and pVault opens at login. Messages may ask for permission the first time.".into();
+                self.notice = "This Mac now sends the texts you queue, and pSMS opens at login. Messages may ask for permission the first time.".into();
             }
             Err(e) => self.notice = e,
         }
@@ -620,8 +620,7 @@ impl Dashboard {
                         .label("Allow")
                         .on_click(cx.listener(|s, _, _, cx| {
                             otp::request_typing_permission();
-                            s.notice =
-                                "Turn on pVault in Privacy & Security → Accessibility.".into();
+                            s.notice = "Turn on pSMS in Privacy & Security → Accessibility.".into();
                             cx.notify()
                         })),
                 ),
@@ -756,16 +755,16 @@ impl Dashboard {
                 })),
         )
     }
-    /// Opening pVault at login, off until turned on, so texts notify, replies send and updates
+    /// Opening pSMS at login, off until turned on, so texts notify, replies send and updates
     /// install without opening the app.
     pub(super) fn login_row(&self, cx: &mut Context<Self>) -> Div {
         let on = login::enabled();
         self.setting_row(
             "Open at login",
             if replies::SUPPORTED {
-                "Notify new texts, send waiting replies and install updates without opening pVault"
+                "Notify new texts, send waiting replies and install updates without opening pSMS"
             } else {
-                "Notify new texts and install updates without opening pVault"
+                "Notify new texts and install updates without opening pSMS"
             },
             Button::new("login-toggle")
                 .label(if on { "Turn off" } else { "Turn on" })
@@ -907,7 +906,7 @@ impl Dashboard {
                 })),
         )
     }
-    /// A notification for each new text while pVault is open.
+    /// A notification for each new text while pSMS is open.
     pub(super) fn alerts_row(&self, cx: &mut Context<Self>) -> Div {
         let on = otp::alerts_enabled(&self.db);
         self.setting_row(
@@ -969,7 +968,7 @@ impl Dashboard {
                             w,
                             cx,
                             format!("Show {THIS_COMPUTER}'s archive?"),
-                            format!("pVault will show the archive stored on {THIS_COMPUTER} instead of your papamo.dev inbox. Your papamo.dev inbox and its messages stay as they are{}. To fill {THIS_COMPUTER}'s archive, connect a phone to it with Run setup again. You can switch back here at any time.", if replies::SUPPORTED { format!(", and replies still go through {THIS_COMPUTER}") } else { String::new() }),
+                            format!("pSMS will show the archive stored on {THIS_COMPUTER} instead of your papamo.dev inbox. Your papamo.dev inbox and its messages stay as they are{}. To fill {THIS_COMPUTER}'s archive, connect a phone to it with Run setup again. You can switch back here at any time.", if replies::SUPPORTED { format!(", and replies still go through {THIS_COMPUTER}") } else { String::new() }),
                             format!("Use {THIS_COMPUTER}"),
                             |s, _, cx| {
                                 if relay::set_prefers_local(&s.db, true).is_ok() {
@@ -1017,7 +1016,7 @@ impl Dashboard {
                         w,
                         cx,
                         "Show your papamo.dev inbox?",
-                        format!("pVault will show your papamo.dev inbox instead of the archive on {THIS_COMPUTER}. The archive on {THIS_COMPUTER} stays as it is, and you can switch back here at any time. If {THIS_COMPUTER} isn't connected to papamo.dev yet, setup opens so you can sign in."),
+                        format!("pSMS will show your papamo.dev inbox instead of the archive on {THIS_COMPUTER}. The archive on {THIS_COMPUTER} stays as it is, and you can switch back here at any time. If {THIS_COMPUTER} isn't connected to papamo.dev yet, setup opens so you can sign in."),
                         "Use papamo.dev",
                         |s, _, cx| {
                             let _ = relay::set_prefers_local(&s.db, false);

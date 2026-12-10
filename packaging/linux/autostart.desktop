@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=pVault desktop shortcut
+Name=pSMS desktop shortcut
 Exec=/usr/lib/psms/desktop-entry shortcut
 TryExec=/usr/lib/psms/desktop-entry
 Terminal=false

@@ -7,7 +7,7 @@ import android.net.Uri
 
 /**
  * Copies texts sent from this phone's messaging app into every paired archive, so a conversation shows
- * both sides. Texts pVault sent itself are skipped here because it archives those when it sends
+ * both sides. Texts pSMS sent itself are skipped here because it archives those when it sends
  * them. Only texts sent after pairing are copied.
  */
 object SentSync {

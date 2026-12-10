@@ -1,5 +1,5 @@
 //! Conversations and reactions, stored end-to-end encrypted. A chat's name, members and the
-//! Messages identifier pVault for Mac sends to are sealed in its envelope; the server only sees
+//! Messages identifier pSMS for Mac sends to are sealed in its envelope; the server only sees
 //! an opaque 32-character ID that its messages and reactions share. A reaction is sealed too
 //! (who, which tapback) and hangs off the message it reacts to, so it never counts as a text.
 use crate::{Archive, encryption};

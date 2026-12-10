@@ -1,6 +1,6 @@
 //! Is the phone still sending? iOS sometimes turns automations off without saying so, so the
 //! archive keeps three signals clients can warn on: when the phone last sent a text, when it
-//! last checked in (a daily Time of Day automation running pVault Check-in), and when pVault for Mac
+//! last checked in (a daily Time of Day automation running pSMS Check-in), and when pSMS for Mac
 //! last saw a text in Messages that the phone never sent.
 use crate::Archive;
 use axum::{
@@ -52,7 +52,7 @@ async fn checkin(State(archive): State<Archive>, headers: HeaderMap) -> StatusCo
     mark(archive, "checked_in_at").await
 }
 
-/// pVault for Mac saw a text in Messages that the phone never sent.
+/// pSMS for Mac saw a text in Messages that the phone never sent.
 async fn missed(State(archive): State<Archive>, headers: HeaderMap) -> StatusCode {
     if !archive.is_owner(&headers) {
         return StatusCode::UNAUTHORIZED;

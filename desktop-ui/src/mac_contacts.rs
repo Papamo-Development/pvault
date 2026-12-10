@@ -50,15 +50,14 @@ pub fn read() -> Result<Vec<Value>, String> {
         .map_err(|_| "Could not open Contacts.".to_string())?;
     if !out.status.success() {
         return Err(
-            "Allow pVault to use Contacts in System Settings → Privacy & Security → Contacts."
-                .into(),
+            "Allow pSMS to use Contacts in System Settings → Privacy & Security → Contacts.".into(),
         );
     }
     serde_json::from_slice(&out.stdout).map_err(|_| "Could not read Contacts.".into())
 }
 #[cfg(not(target_os = "macos"))]
 pub fn read() -> Result<Vec<Value>, String> {
-    Err("Reading Contacts needs pVault for Mac.".into())
+    Err("Reading Contacts needs pSMS for Mac.".into())
 }
 
 /// The last ten digits, which match a number written with or without a country code.
@@ -77,7 +76,7 @@ fn photo(data: &str) -> Option<Value> {
         .ok()?;
     Some(json!({"type": "image/jpeg", "data": STANDARD.encode(jpeg)}))
 }
-/// A pVault contact card from one person in Contacts.
+/// A pSMS contact card from one person in Contacts.
 pub fn card(person: &Value) -> Value {
     let text = |k: &str| person[k].as_str().unwrap_or_default().trim().to_string();
     let name = [text("given"), text("family")]
