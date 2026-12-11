@@ -6,8 +6,11 @@ pub fn key_from_backup(value: &str) -> Result<String, &'static str> {
     if value.len() == 32 && value.is_ascii() {
         return Ok(value.to_owned());
     }
+    // Anything but letters separates words, so the numbered list copied from a kit
+    // ("01view02rocket…") reads as well as words typed with spaces.
     let phrase = value
-        .split_whitespace()
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|word| !word.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
         .to_ascii_lowercase();
@@ -122,5 +125,14 @@ mod tests {
         let phrase = format!("{}about", "abandon ".repeat(11));
         assert_eq!(super::key_from_backup(&phrase).unwrap(), "00".repeat(16));
         assert!(super::key_from_backup(&"abandon ".repeat(12)).is_err());
+        // The numbered list copied from a kit.
+        let numbered = format!(
+            "{}12about",
+            (1..12)
+                .map(|n| format!("{n:02}abandon"))
+                .collect::<Vec<_>>()
+                .concat()
+        );
+        assert_eq!(super::key_from_backup(&numbered).unwrap(), "00".repeat(16));
     }
 }
