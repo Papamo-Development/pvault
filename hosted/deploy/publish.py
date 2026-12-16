@@ -24,19 +24,33 @@ routes = """    location = /free/v1/auth/register {
 """
 # Contact cards carry a small photo, so they get a larger body limit than the rest of the API.
 cards = "    location ^~ /free/v1/contacts/ { client_max_body_size 512k; proxy_pass http://127.0.0.1:47833; }\n"
+vault = "    location = /free/v1/password-vault { client_max_body_size 32m; proxy_pass http://127.0.0.1:47833; }\n"
 general = "    location ^~ /free/v1/ { proxy_pass http://127.0.0.1:47833; }\n"
-if routes not in old and old.count(anchor) != 1:
-    raise SystemExit("unexpected pSMS nginx layout")
+
+
+def configure(current):
+    # A published site already has the contact exception between auth and
+    # the general proxy. Match the general location independently on upgrades.
+    if general not in current:
+        if current.count(anchor) != 1 or "/free/v1/" in current:
+            raise SystemExit("unexpected pSMS nginx layout")
+        current = current.replace(anchor, routes + anchor)
+    if current.count(general) != 1:
+        raise SystemExit("unexpected pSMS nginx layout")
+    for path, location in (("/free/v1/contacts/", cards), ("/free/v1/password-vault", vault)):
+        if path not in current:
+            current = current.replace(general, location + general)
+        elif current.count(path) != 1 or location not in current:
+            raise SystemExit("conflicting pSMS nginx location")
+    return current
+
+
+text = configure(old)
 if zones.exists() and zones.read_text() != limits:
     raise SystemExit("conflicting pSMS limit zones")
 existed = zones.exists()
 try:
     zones.write_text(limits)
-    text = old if routes in old else old.replace(anchor,routes+anchor)
-    if cards not in text:
-        if text.count(general) != 1:
-            raise SystemExit("unexpected pSMS nginx layout")
-        text = text.replace(general,cards+general)
     if text != old:
         site.write_text(text)
     subprocess.run(["nginx","-t"],check=True)
