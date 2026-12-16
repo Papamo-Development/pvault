@@ -1814,8 +1814,6 @@ dependencies = [
 [[package]]
 name = "keepassxcr"
 version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75faa0e88a2a8d639114d3fbbd8b45bce5a12b7c715a830e7a5bc3b46bf3a4b7"
 dependencies = [
  "aes 0.8.4",
  "argon2",
@@ -1823,7 +1821,6 @@ dependencies = [
  "cbc 0.1.2",
  "chacha20 0.9.1",
  "cipher 0.4.4",
- "digest 0.10.7",
  "flate2",
  "hex",
  "hidapi",
@@ -2307,6 +2304,7 @@ dependencies = [
  "reqwest",
  "ring",
  "rmcp",
+ "roxmltree",
  "rusqlite",
  "semver",
  "serde",
@@ -3041,6 +3039,15 @@ dependencies = [
  "quote",
  "serde_json",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "roxmltree"
+version = "0.21.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]

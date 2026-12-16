@@ -69,14 +69,37 @@ fn requires_41(db: &keepassxcr::Database) -> Result<bool, &'static str> {
     group_requires_41(db.root())
 }
 
+/// Explicitly changing the KDF may downgrade a compatible database.
+/// Applying header parameters alone must never change the reported version.
+pub fn change_kdf(file: &mut KdbxFile, kdf: KdfConfig) -> Result<(), &'static str> {
+    if matches!(file.version, KdbxVersion::Future4(_)) {
+        return Err("newer KDBX version is read-only");
+    }
+    // Start at the oldest candidate, then apply the same feature checks as saves.
+    file.version = if matches!(kdf, KdfConfig::Aes { legacy: true, .. }) {
+        KdbxVersion::V3_1
+    } else {
+        KdbxVersion::V4_0
+    };
+    file.kdf = kdf;
+    prepare_version(file)
+}
+
+fn needs_modern_format(file: &KdbxFile) -> bool {
+    !matches!(file.kdf, KdfConfig::Aes { legacy: true, .. })
+        || file.public_custom_data.is_some()
+        || group_has_custom_data(file.database.root())
+}
+
 fn prepare_version(file: &mut KdbxFile) -> Result<(), &'static str> {
+    match file.version {
+        KdbxVersion::Future4(_) => return Err("cannot rewrite a newer KDBX version"),
+        KdbxVersion::V3_0 => file.version = KdbxVersion::V3_1,
+        _ => (),
+    }
     if file.version != KdbxVersion::V4_1 && requires_41(&file.database)? {
         file.version = KdbxVersion::V4_1;
-    } else if file.version == KdbxVersion::V3_1
-        && (!matches!(file.kdf, KdfConfig::Aes { legacy: true, .. })
-            || file.public_custom_data.is_some()
-            || group_has_custom_data(file.database.root()))
-    {
+    } else if file.version == KdbxVersion::V3_1 && needs_modern_format(file) {
         file.version = KdbxVersion::V4_0;
     }
     if file.version.is_kdbx4()

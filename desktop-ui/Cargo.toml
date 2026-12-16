@@ -6,7 +6,7 @@ license = "AGPL-3.0-only"
 
 [dependencies]
 pvault-icons = { path = "../site-icons" }
-keepassxcr = { version = "0.3.1", default-features = false }
+keepassxcr = { path = "../vendor/keepassxcr", default-features = false }
 percent-encoding = "2"
 pvault-store = { path = "../vault-store" }
 plist = "1.10.4"

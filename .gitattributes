@@ -1,0 +1,3 @@
+# Preserve the original KeePassXC XML bytes and unified diff context markers.
+tests/fixtures/keepassxc/*.xml -text whitespace=cr-at-eol
+vendor/keepassxcr/pvault.patch -text whitespace=-blank-at-eol

@@ -51,6 +51,14 @@ fn attachment_index_stability() {
     group.groups_mut().push(shared);
     db.root_mut().groups_mut().push(group);
     let file = KdbxFile::new(db);
+    let mut legacy = file.clone();
+    legacy.database.root_mut().groups_mut()[0].groups_mut()[0]
+        .extra_mut()
+        .clear();
+    pvault_store::change_kdf(&mut legacy, super::compat::aes(true)).unwrap();
+    verify_export(&legacy);
+    let legacy = roundtrip(legacy);
+    assert_eq!(legacy.version, keepassxcr::format::KdbxVersion::V3_1);
     verify_export(&file);
     let file = roundtrip(file);
     let root = file.database.root();
@@ -61,11 +69,20 @@ fn attachment_index_stability() {
             .iter()
             .any(|x| x.xml().contains("KeeShare/Reference"))
     );
-    for (id, count) in ids {
-        let a = root.entry_by_uuid(id).unwrap().attachments();
-        assert_eq!(a.len(), count);
-        for (k, b) in &binaries[..count] {
-            assert!(a.iter().any(|x| x.name() == *k && x.data() == b.as_bytes()));
+    for db in [root, legacy.database.root()] {
+        for &(id, count) in &ids {
+            let a = db.entry_by_uuid(id).unwrap().attachments();
+            assert_eq!(
+                a.iter()
+                    .map(|item| item.data())
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len(),
+                count.min(3)
+            );
+            assert_eq!(a.len(), count);
+            for (k, b) in &binaries[..count] {
+                assert!(a.iter().any(|x| x.name() == *k && x.data() == b.as_bytes()));
+            }
         }
     }
 }
@@ -97,6 +114,18 @@ fn typed_public_and_unicode_custom_data() {
     group.extra_mut().push(marker.clone());
     let mut e = Entry::new("Record".into());
     e.extra_mut().push(marker);
+    let expected_size: usize = items.iter().map(|(k, v)| k.len() + v.len()).sum();
+    let mut extended = items.to_vec();
+    extended.push(("additional item", "foobar"));
+    e.extra_mut()[0] = data(&extended);
+    check_custom(
+        &e.extra()[0],
+        &extended,
+        expected_size + "additional itemfoobar".len(),
+    );
+    e.extra_mut()[0] = data(&items);
+    check_custom(&e.clone().extra()[0], &items, expected_size);
+    check_custom(&group.clone().extra()[0], &items, expected_size);
     let id = e.uuid();
     let gid = group.uuid();
     group.entries_mut().push(e.clone());
@@ -111,15 +140,32 @@ fn typed_public_and_unicode_custom_data() {
         root.group_by_uuid(gid).unwrap().extra(),
         root.entry_by_uuid(id).unwrap().extra(),
     ] {
-        let xml = extra
-            .iter()
-            .find(|x| x.name() == "CustomData")
-            .unwrap()
-            .xml();
-        for (key, value) in items {
-            assert!(xml.contains(key) && xml.contains(value));
-        }
+        let custom = extra.iter().find(|x| x.name() == "CustomData").unwrap();
+        check_custom(custom, &items, expected_size);
     }
+}
+fn check_custom(raw: &RawElement, items: &[(&str, &str)], size: usize) {
+    let doc = roxmltree::Document::parse(raw.xml()).unwrap();
+    let actual = doc
+        .root_element()
+        .children()
+        .filter(|x| x.has_tag_name("Item"))
+        .map(|x| {
+            let get = |name: &str| {
+                x.children()
+                    .find(|n| n.has_tag_name(name))
+                    .unwrap()
+                    .text()
+                    .unwrap()
+            };
+            (get("Key"), get("Value"))
+        })
+        .collect::<Vec<_>>();
+    assert!(actual == items);
+    assert_eq!(
+        actual.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>(),
+        size
+    );
 }
 #[test]
 fn managed_entry_lifecycle() {

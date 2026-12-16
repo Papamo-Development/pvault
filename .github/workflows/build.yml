@@ -18,6 +18,13 @@ on:
 permissions:
   contents: read
 jobs:
+  database-codec:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable
+      - run: cargo +stable test --locked --manifest-path vendor/keepassxcr/Cargo.toml --lib
+      - run: cargo +stable clippy --locked --manifest-path vendor/keepassxcr/Cargo.toml --all-targets -- -D warnings
   website-icons:
     runs-on: ubuntu-24.04
     steps:

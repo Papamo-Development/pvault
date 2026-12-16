@@ -285,3 +285,6 @@ mod master_key;
 
 #[path = "kdbx4/records.rs"]
 mod records;
+
+#[path = "kdbx4/compat.rs"]
+mod compat;
