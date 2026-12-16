@@ -1151,11 +1151,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .connect_timeout(Duration::from_secs(4));
     let (arrivals, _) = tokio::sync::broadcast::channel(128);
     tokio::spawn(browser::listen(conf.clone(), arrivals.clone()));
+    // Each regional login has six PostgreSQL connections. Reserve one for LISTEN,
+    // two for recovery locks and three for queries, including the fenced handlers.
     let fence_pool = Pool::builder(Manager::new(conf.clone(), NoTls))
-        .max_size(16)
+        .max_size(2)
         .build()?;
     let pool = Pool::builder(Manager::new(conf, NoTls))
-        .max_size(4)
+        .max_size(3)
         .build()?;
     let app = App {
         fence_pool,
