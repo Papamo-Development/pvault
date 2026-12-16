@@ -21,7 +21,7 @@ pub fn open(key: &str, envelope: &str) -> Option<Value> {
     if bytes.len() <= 28 {
         return None;
     }
-    let clear = Aes256Gcm::new_from_slice(key.as_bytes())
+    let clear = Aes256Gcm::new_from_slice(&crate::recovery::aes_key_bytes(key)?)
         .ok()?
         .decrypt(Nonce::from_slice(&bytes[..12]), &bytes[12..])
         .ok()?;
@@ -33,7 +33,7 @@ pub fn seal(key: &str, card: &Value) -> Option<String> {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     let mut nonce = [0u8; 12];
     getrandom::fill(&mut nonce).ok()?;
-    let sealed = Aes256Gcm::new_from_slice(key.as_bytes())
+    let sealed = Aes256Gcm::new_from_slice(&crate::recovery::aes_key_bytes(key)?)
         .ok()?
         .encrypt(
             Nonce::from_slice(&nonce),

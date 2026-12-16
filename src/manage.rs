@@ -105,7 +105,7 @@ pub enum Outbox {
 pub enum Contact {
     /// List contacts with their names. Needs the archive key to open cards.
     List {
-        /// The 12 words, the original key, or the recovery kit PDF.
+        /// The recovery words, the original key, or the recovery kit PDF.
         #[arg(long)]
         key_file: PathBuf,
     },

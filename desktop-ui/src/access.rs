@@ -345,8 +345,7 @@ impl Dashboard {
         match recovery::key_from_backup(&words) {
             Ok(key) => Some(key),
             Err(_) => {
-                self.notice =
-                    "Enter your 12 recovery words or choose the recovery kit first.".into();
+                self.notice = "Enter your recovery words or choose the recovery kit first.".into();
                 cx.notify();
                 None
             }
@@ -407,7 +406,7 @@ impl Dashboard {
         let Some(key) = self.relay_key(cx) else {
             return;
         };
-        let (attempt, url) = match hosted_login::Attempt::start() {
+        let (attempt, url) = match hosted_login::Attempt::start(false) {
             Ok(v) => v,
             Err(e) => {
                 self.notice = e.into();
@@ -551,7 +550,7 @@ impl Dashboard {
             cx.notify();
             return;
         };
-        let (attempt, url) = match hosted_login::Attempt::start() {
+        let (attempt, url) = match hosted_login::Attempt::start(false) {
             Ok(v) => v,
             Err(e) => {
                 self.notice = e.into();

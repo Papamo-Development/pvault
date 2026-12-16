@@ -17,7 +17,7 @@ pub fn open_message(key: &str, body: &str) -> Option<(String, String, bool)> {
     if bytes.len() <= 28 {
         return None;
     }
-    let cipher = Aes256Gcm::new_from_slice(key.as_bytes()).ok()?;
+    let cipher = Aes256Gcm::new_from_slice(&crate::recovery::aes_key_bytes(key)?).ok()?;
     let clear = cipher
         .decrypt(Nonce::from_slice(&bytes[..12]), &bytes[12..])
         .ok()?;
@@ -37,7 +37,7 @@ fn open_json(key: &str, envelope: &str) -> Option<serde_json::Value> {
     if bytes.len() <= 28 {
         return None;
     }
-    let clear = Aes256Gcm::new_from_slice(key.as_bytes())
+    let clear = Aes256Gcm::new_from_slice(&crate::recovery::aes_key_bytes(key)?)
         .ok()?
         .decrypt(Nonce::from_slice(&bytes[..12]), &bytes[12..])
         .ok()?;
@@ -129,7 +129,7 @@ pub fn open_file(key: &str, envelope: &str) -> Option<Vec<u8>> {
     if bytes.len() <= 28 {
         return None;
     }
-    Aes256Gcm::new_from_slice(key.as_bytes())
+    Aes256Gcm::new_from_slice(&crate::recovery::aes_key_bytes(key)?)
         .ok()?
         .decrypt(Nonce::from_slice(&bytes[..12]), &bytes[12..])
         .ok()

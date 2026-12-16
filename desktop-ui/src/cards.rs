@@ -37,7 +37,7 @@ pub fn open(key: &str, envelope: &str) -> Option<Value> {
     if bytes.len() <= 28 {
         return None;
     }
-    let cipher = Aes256Gcm::new_from_slice(key.as_bytes()).ok()?;
+    let cipher = Aes256Gcm::new_from_slice(&crate::recovery::aes_key_bytes(key)?).ok()?;
     let clear = cipher
         .decrypt(Nonce::from_slice(&bytes[..12]), &bytes[12..])
         .ok()?;
@@ -45,7 +45,7 @@ pub fn open(key: &str, envelope: &str) -> Option<Value> {
 }
 
 pub fn seal(key: &str, value: &Value) -> Option<String> {
-    let cipher = Aes256Gcm::new_from_slice(key.as_bytes()).ok()?;
+    let cipher = Aes256Gcm::new_from_slice(&crate::recovery::aes_key_bytes(key)?).ok()?;
     let mut nonce = [0u8; 12];
     getrandom::fill(&mut nonce).ok()?;
     let sealed = cipher

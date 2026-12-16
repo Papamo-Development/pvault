@@ -17,9 +17,16 @@ object Seal {
     const val MARKER = "papamo:encrypted:v1"
     private val random = SecureRandom()
 
+    fun validKey(key: String): Boolean = key.toByteArray().size == 32 || key.matches(Regex("[0-9a-f]{64}"))
+
+    private fun keyBytes(key: String): ByteArray {
+        require(validKey(key)) { "Invalid archive key" }
+        return if (key.length == 64) ByteArray(32) { key.substring(2 * it, 2 * it + 2).toInt(16).toByte() } else key.toByteArray()
+    }
+
     fun seal(key: String, clear: String, nonce: ByteArray = ByteArray(12).also(random::nextBytes)): String {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key.toByteArray(), "AES"), GCMParameterSpec(128, nonce))
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes(key), "AES"), GCMParameterSpec(128, nonce))
         return Base64.getEncoder().encodeToString(nonce + cipher.doFinal(clear.toByteArray()))
     }
 
@@ -27,7 +34,7 @@ object Seal {
     fun open(key: String, envelope: String): String? = try {
         val bytes = Base64.getDecoder().decode(envelope)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key.toByteArray(), "AES"), GCMParameterSpec(128, bytes, 0, 12))
+        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes(key), "AES"), GCMParameterSpec(128, bytes, 0, 12))
         String(cipher.doFinal(bytes, 12, bytes.size - 12))
     } catch (_: Exception) {
         null

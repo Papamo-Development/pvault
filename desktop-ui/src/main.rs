@@ -5,6 +5,7 @@ mod api;
 #[allow(dead_code)]
 mod app_tokens;
 mod archive;
+mod authenticator;
 mod cards;
 mod connect;
 #[path = "../../src/device_api.rs"]
@@ -26,6 +27,7 @@ mod recovery;
 mod relay;
 mod replies;
 mod setup;
+mod vault_view;
 use archive::Thread;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -68,11 +70,14 @@ type Photos = std::collections::HashMap<(String, usize), Option<Arc<gpui_kit::Im
 const GUIDE: &str = "https://www.papamo.dev/docs/papamo-sms";
 #[derive(Clone, Copy, PartialEq)]
 enum Screen {
+    Passwords,
+    Authenticators,
     Inbox,
     Settings,
     Setup,
 }
 struct Dashboard {
+    vault: vault_view::VaultView,
     update: Option<String>,
     updating: bool,
     checking: bool,
@@ -329,7 +334,8 @@ impl Dashboard {
     /// and anyone new in between.
     /// Shows a waiting pAutofill request: Allow hands that browser a token and the key.
     fn ask_autofill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.external {
+        if self.external || self.in_cloud() || !self.workspace_open() || self.session_key.is_none()
+        {
             return;
         }
         let waiting: Option<(String, String)> = self
@@ -394,6 +400,9 @@ impl Dashboard {
     }
     /// Issues a browser token for the open inbox and leaves it, with the key, for the extension.
     fn grant_autofill(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.in_cloud() || !self.workspace_open() || self.session_key.is_none() {
+            return;
+        }
         let grant = match (&self.hosted, &self.session_key, self.api()) {
             (Some(h), _, _) => h
                 .call(reqwest::Method::POST, "/auth/browser", None)
@@ -430,7 +439,7 @@ impl Dashboard {
     /// Where this inbox's files come from, and the key that opens them.
     fn files_source(&self) -> Option<(mac_messages::Inbox, String)> {
         match (&self.hosted, self.api(), &self.session_key) {
-            (Some(h), _, _) => Some((mac_messages::Inbox::Hosted(h.clone()), h.key().to_string())),
+            (Some(h), _, Some(key)) => Some((mac_messages::Inbox::Hosted(h.clone()), key.clone())),
             (None, Some(a), Some(k)) => Some((mac_messages::Inbox::Local(a), k.clone())),
             _ => None,
         }
@@ -452,13 +461,16 @@ impl Dashboard {
             _ => gpui_kit::ImageFormat::Jpeg,
         };
         let id = id.to_string();
+        let epoch = self.vault_epoch();
         cx.spawn(async move |this, cx| {
             let bytes = cx
                 .background_executor()
                 .spawn(async move { inbox.attachment(&key, &id, index) })
                 .await;
             let _ = this.update(cx, |s, cx| {
-                if let Ok(bytes) = bytes {
+                if s.vault_epoch() == epoch
+                    && let Ok(bytes) = bytes
+                {
                     s.photos.borrow_mut().insert(
                         slot,
                         Some(Arc::new(gpui_kit::Image::from_bytes(format, bytes))),
@@ -516,7 +528,10 @@ impl Dashboard {
     }
     /// What copying from Messages needs: the key, settings and where records go.
     fn messages_job(&self) -> Option<(String, PathBuf, mac_messages::Inbox)> {
-        if !cfg!(target_os = "macos") || mac_messages::mode(&self.db) == mac_messages::Mode::Off {
+        if self.in_cloud()
+            || !cfg!(target_os = "macos")
+            || mac_messages::mode(&self.db) == mac_messages::Mode::Off
+        {
             return None;
         }
         let inbox = match (&self.hosted, self.api()) {
@@ -540,7 +555,7 @@ impl Dashboard {
         Option<Arc<relay::Relay>>,
         Option<api::Api>,
     )> {
-        if !mac_contacts::enabled(&self.db) {
+        if self.in_cloud() || !mac_contacts::enabled(&self.db) {
             return None;
         }
         let key = self.session_key.clone()?;
@@ -616,7 +631,51 @@ impl Dashboard {
             }
         }
     }
+    fn accept_hosted_page(
+        &mut self,
+        epoch: u64,
+        source: &Arc<relay::Relay>,
+        stamp: (i64, i64, bool),
+        result: Result<(serde_json::Value, serde_json::Value), String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.vault_epoch() != epoch
+            || self.session_key.is_none()
+            || !self
+                .hosted
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, source))
+        {
+            return;
+        }
+        let (_, page, starred) = stamp;
+        match result {
+            Ok((messages, cards)) => {
+                let records = messages["messages"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|r| !starred || r["starred"] == true)
+                    .filter_map(|r| {
+                        let (time, when) = archive::times(&self.db, r["received_at"].as_i64()?)?;
+                        archive::Record::from_api(r, time, when)
+                    })
+                    .collect();
+                self.external_page = Some((page, starred, records));
+                self.hosted_cards = cards::from_hosted(&cards, source.key());
+                self.hosted_chats = archive::chats_from_api(&messages, source.key());
+            }
+            Err(e) => self.notice = e,
+        }
+        self.hosted_seen = Some(stamp);
+        self.refresh();
+        cx.notify();
+    }
     fn refresh(&mut self) {
+        if !self.has_open_vault() {
+            return;
+        }
+        self.restore_external_archive();
         self.check_codes();
         let page = if self.external || self.hosted.is_some() {
             let records = self
@@ -649,7 +708,7 @@ impl Dashboard {
                 self.threads = threads;
                 self.older = older;
                 self.cards = match (&self.session_key, self.external) {
-                    _ if self.hosted.is_some() => self.hosted_cards.clone(),
+                    (Some(_), _) if self.hosted.is_some() => self.hosted_cards.clone(),
                     (Some(key), false) => cards::load(&self.db, key),
                     _ => Default::default(),
                 };
@@ -763,6 +822,10 @@ impl Dashboard {
         }
     }
     fn show(&mut self, screen: Screen, cx: &mut Context<Self>) {
+        if self.in_cloud() && matches!(screen, Screen::Setup | Screen::Settings) {
+            cx.open_url("https://www.papamo.dev/sms/inbox");
+            return;
+        }
         self.screen = screen;
         self.notice.clear();
         self.unlock_box = false;
@@ -1364,7 +1427,12 @@ impl Dashboard {
                 out
             })
         }) else {
-            self.notice = "Unlock with your 12 words to save a recovery kit.".into();
+            self.notice = if self.session_key.as_ref().is_some_and(|key| key.len() == 64) {
+                "Keep your original 24-word kit. This device holds only the derived SMS key."
+            } else {
+                "Unlock with your recovery words to save a recovery kit."
+            }
+            .into();
             cx.notify();
             return;
         };
@@ -1656,7 +1724,8 @@ impl Dashboard {
         let key = self.key.read(cx).value().to_string();
         let Ok(key) = recovery::key_from_backup(&key) else {
             self.notice =
-                "Enter the 12 words from your recovery kit or your original archive key.".into();
+                "Enter the recovery words from your recovery kit or your original archive key."
+                    .into();
             cx.notify();
             return;
         };
@@ -1664,6 +1733,7 @@ impl Dashboard {
     }
     /// Unlocks with the recovery kit PDF instead of typing the words.
     fn unlock_with_kit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let epoch = self.vault_epoch();
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -1671,21 +1741,34 @@ impl Dashboard {
             prompt: Some("Open recovery kit".into()),
         });
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
+            let Some(path) = picked
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten()
+                .and_then(|paths| paths.into_iter().next())
+            else {
                 return;
             };
             let result = cx
                 .background_executor()
                 .spawn(async move {
                     let bytes = std::fs::read(&path).map_err(|_| "Could not open that file.")?;
-                    kit::key_from_kit(&bytes)
+                    kit::words_from_kit(&bytes)
                 })
                 .await;
             let _ = this.update_in(cx, |s, window, cx| match result {
-                Ok(key) => s.use_key(key, window, cx),
+                _ if s.vault_epoch() != epoch => (),
+                Ok(words) if s.awaiting_cloud_kit() => {
+                    s.unlock_cloud(keepassxcr::zeroize::Zeroizing::new(words), window, cx)
+                }
+                Ok(words) => match recovery::key_from_backup(&words) {
+                    Ok(key) => s.use_key(key, window, cx),
+                    Err(e) => {
+                        s.notice = e.into();
+                        cx.notify();
+                    }
+                },
                 Err(e) => {
                     s.notice = e.into();
                     cx.notify()
@@ -1694,9 +1777,33 @@ impl Dashboard {
         })
         .detach();
     }
+    fn complete_hosted_link(
+        &mut self,
+        checked: Result<relay::Relay, String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match checked.and_then(|r| relay::save(&self.db, &r).map(|_| r).map_err(String::from)) {
+            Ok(r) => {
+                self.pending_hosted = None;
+                self.session_key = Some(r.key().to_string());
+                self.hosted = Some(Arc::new(r));
+                self.hosted_seen = None;
+                self.external_page = None;
+                self.threads.clear();
+                self.hosted_cards.clear();
+                self.hosted_chats.clear();
+                self.key.update(cx, |i, cx| i.set_value("", w, cx));
+                self.unlock_box = true;
+                self.notice.clear();
+            }
+            Err(e) => self.notice = e,
+        }
+    }
     fn use_key(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
         // Finishing "Use my papamo.dev inbox": check the words against that inbox, then keep the
         // connection in the Keychain like Reply from anywhere does.
+        let epoch = self.vault_epoch();
         if let Some(token) = self.pending_hosted.clone() {
             self.notice = "Opening your papamo.dev inbox…".into();
             cx.notify();
@@ -1706,17 +1813,8 @@ impl Dashboard {
                     .spawn(async move { relay::Relay::check(relay::HOSTED, &token, &key) })
                     .await;
                 let _ = this.update_in(cx, |s, window, cx| {
-                    match checked.and_then(|r| relay::save(&s.db, &r).map(|_| r).map_err(String::from)) {
-                        Ok(r) => {
-                            s.pending_hosted = None;
-                            s.session_key = Some(r.key().to_string());
-                            s.hosted = Some(Arc::new(r));
-                            s.hosted_seen = None;
-                            s.key.update(cx, |i, cx| i.set_value("", window, cx));
-                            s.unlock_box = false;
-                            s.notice = if replies::SUPPORTED { "Your papamo.dev inbox is open here. Replies from this Mac go through Messages." } else { "Your papamo.dev inbox is open here." }.into();
-                        }
-                        Err(e) => s.notice = e,
+                    if s.vault_epoch() == epoch {
+                        s.complete_hosted_link(checked, window, cx);
                     }
                     cx.notify()
                 });
@@ -1724,30 +1822,16 @@ impl Dashboard {
             .detach();
             return;
         }
-        if self.hosted.is_some() {
-            self.session_key = Some(key);
-            self.key.update(cx, |i, cx| i.set_value("", window, cx));
-            self.unlock_box = false;
-            self.refresh();
-            cx.notify();
-            return;
-        }
-        let valid=self.db.query_row("SELECT body FROM messages WHERE sender='papamo:encrypted:v1' ORDER BY rowid DESC LIMIT 1",[],|r|r.get::<_,String>(0));
-        if valid.is_ok()
-            && !self
-                .threads
-                .iter()
-                .flat_map(|t| &t.items)
-                .any(|m| m.locked && !m.pgp && archive::decrypt(&key, &m.text).is_some())
-            && valid.is_ok_and(|v| archive::decrypt(&key, &v).is_none())
-        {
-            self.notice = "This key could not unlock a message on this page.".into();
+        if !self.archive_matches(&key) {
+            self.notice =
+                "These recovery words could not unlock this archive. Check the kit and try again."
+                    .into();
             cx.notify();
             return;
         }
         self.session_key = Some(key);
         self.key.update(cx, |i, cx| i.set_value("", window, cx));
-        self.unlock_box = false;
+        self.unlock_box = true;
         self.notice = "Archive key loaded for this window.".into();
         self.refresh();
         cx.notify();
@@ -1863,56 +1947,18 @@ impl Dashboard {
                         )
                         .when(can_open, |d| d.child(self.caption("›"))),
                 )
-                .child(
-                    button(
-                        "unlock-switch",
-                        if self.session_key.is_some() {
-                            "Lock archive"
-                        } else {
-                            "Unlock archive"
-                        },
+                .when(self.needs_archive_connection(), |bar| {
+                    bar.child(
+                        button("unlock-switch", "Connect archive").on_click(cx.listener(
+                            |s, _, _, cx| {
+                                s.unlock_box = true;
+                                s.notice.clear();
+                                cx.notify();
+                            },
+                        )),
                     )
-                    .on_click(cx.listener(|s, _, window, cx| {
-                        if s.session_key.take().is_some() {
-                            s.key.update(cx, |i, cx| i.set_value("", window, cx));
-                            s.refresh();
-                            s.notice.clear()
-                        } else {
-                            s.unlock_box = !s.unlock_box
-                        }
-                        cx.notify()
-                    })),
-                ),
+                }),
         );
-        if self.unlock_box {
-            pane = pane.child(
-                div()
-                    .p_4()
-                    .gap_2()
-                    .v_flex()
-                    .child(
-                        self.caption("Enter your Actions recovery key. It stays in this window."),
-                    )
-                    .child(
-                        div()
-                            .h_flex()
-                            .gap_2()
-                            .child(div().flex_1().child(Input::new(&self.key)))
-                            .child(
-                                button("unlock", "Unlock")
-                                    .primary()
-                                    .on_click(cx.listener(|s, _, w, cx| s.unlock(w, cx))),
-                            ),
-                    )
-                    .child(
-                        Button::new("unlock-kit")
-                            .icon(IconName::FolderOpen)
-                            .ghost()
-                            .label("Open recovery kit PDF…")
-                            .on_click(cx.listener(|s, _, w, cx| s.unlock_with_kit(w, cx))),
-                    ),
-            )
-        }
         if let Some(t) = thread {
             let shown = (Some(t.key.clone()), t.items.len());
             if *self.reading_shown.borrow() != shown {
@@ -2318,37 +2364,52 @@ impl Dashboard {
     }
     /// The local archive's API, which every change goes through.
     fn api(&self) -> Option<api::Api> {
-        if self.external {
+        if self.external || self.in_cloud() {
             return None;
         }
         api::Api::local(&self.path, &self.path)
     }
 }
+impl Dashboard {
+    fn workspace_layout(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        if !self.workspace_open() {
+            self.vault_view(window, cx)
+        } else {
+            match self.screen {
+                Screen::Passwords | Screen::Authenticators => self.vault_view(window, cx),
+                Screen::Setup => self.setup_view(cx),
+                Screen::Inbox => div()
+                    .h_flex()
+                    .size_full()
+                    .child(self.sidebar(cx))
+                    .child(self.inbox(cx))
+                    .when(self.card_open && self.selected.is_some(), |d| {
+                        d.child(self.contact_panel(cx))
+                    }),
+                Screen::Settings => div()
+                    .h_flex()
+                    .size_full()
+                    .child(self.sidebar(cx))
+                    .child(self.settings_view(window.viewport_size().width >= px(1280.), cx)),
+            }
+        }
+    }
+}
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let layout = match self.screen {
-            Screen::Setup => self.setup_view(cx),
-            Screen::Inbox => div()
-                .h_flex()
-                .size_full()
-                .child(self.sidebar(cx))
-                .child(self.inbox(cx))
-                .when(self.card_open && self.selected.is_some(), |d| {
-                    d.child(self.contact_panel(cx))
-                }),
-            Screen::Settings => div()
-                .h_flex()
-                .size_full()
-                .child(self.sidebar(cx))
-                .child(self.settings_view(window.viewport_size().width >= px(1280.), cx)),
-        };
+        let open = self.workspace_open();
+        let layout = self.workspace_layout(window, cx);
         let mut root = div()
             .v_flex()
             .size_full()
             .bg(self.color(0xffffff))
             .text_color(self.color(INK))
+            .capture_any_mouse_down(cx.listener(|s, _, _, _| s.touch_vault()))
+            .capture_key_down(cx.listener(|s, _, _, _| s.touch_vault()))
+            .on_scroll(cx.listener(|s, _, _, _| s.touch_vault()))
+            .when(open, |root| root.child(self.tabs(cx)))
             .child(div().flex_1().min_h_0().child(layout));
-        if let Some(version) = &self.update {
+        if open && let Some(version) = &self.update {
             root = root.child(
                 div()
                     .h_flex()
@@ -2364,7 +2425,7 @@ impl Render for Dashboard {
                     ),
             );
         }
-        if !self.notice.is_empty() {
+        if !self.notice.is_empty() && (open || self.vault_notice_visible()) {
             root = root.child(
                 div()
                     .px_4()
@@ -2511,7 +2572,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size, cx))),
                     titlebar: Some(TitlebarOptions {
-                        title: Some("pSMS".into()),
+                        title: Some("pVault".into()),
                         ..Default::default()
                     }),
                     ..Default::default()
@@ -2531,7 +2592,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     );
                     let key = cx.new(|cx| {
                         InputState::new(window, cx)
-                            .placeholder("Actions archive key")
+                            .placeholder("Recovery words")
                             .masked(true)
                     });
                     let search =
@@ -2552,7 +2613,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let hook_token = cx.new(|cx| InputState::new(window, cx).masked(true));
                     let settings_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
                     let relay_words = cx.new(|cx| {
-                        InputState::new(window, cx).masked(true).placeholder("Your 12 recovery words")
+                        InputState::new(window, cx).masked(true).placeholder("Your recovery words")
                     });
                     let relay_url = cx.new(|cx| {
                         InputState::new(window, cx).placeholder("https://your-tunnel.example.com/v1")
@@ -2579,7 +2640,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             loop {
                                 cx.background_executor().timer(Duration::from_millis(700)).await;
                                 // pAutofill asking to connect: ask the person here.
-                                if this.update_in(cx, |s, window, cx| s.ask_autofill(window, cx)).is_err() {
+                                if this.update_in(cx, |s, window, cx| {s.vault_tick(window,cx);s.ask_autofill(window, cx)}).is_err() {
                                     break;
                                 }
                                 let Ok(wanted) = std::fs::read_to_string(&show) else { continue };
@@ -2633,10 +2694,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             loop {
                                 // A papamo.dev inbox: fetch only when something arrived or the view changed.
                                 let hosted = this.read_with(cx, |s, _| {
-                                    s.hosted.clone().map(|h| (h, s.page, s.starred, s.hosted_seen))
+                                    s.session_key.as_ref()?;
+                                    s.hosted.clone().map(|h| (h, s.page, s.starred, s.hosted_seen,s.vault_epoch()))
                                 });
                                 let Ok(hosted) = hosted else { break };
-                                if let Some((h, page, starred, seen)) = hosted {
+                                if let Some((h, page, starred, seen,epoch)) = hosted {
                                     let newest = relay::NEWEST.load(std::sync::atomic::Ordering::Relaxed);
                                     if seen != Some((newest, page, starred)) {
                                         let fetch = h.clone();
@@ -2646,31 +2708,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                             .await;
                                         if this
                                             .update(cx, |s, cx| {
-                                                match result {
-                                                    Ok((messages, cards)) => {
-                                                        let mut records = Vec::new();
-                                                        for r in messages["messages"].as_array().into_iter().flatten() {
-                                                            if starred && r["starred"] != true {
-                                                                continue;
-                                                            }
-                                                            let Some(at) = r["received_at"].as_i64() else { continue };
-                                                            let Some((time, when)) = archive::times(&s.db, at) else { continue };
-                                                            if let Some(record) = archive::Record::from_api(r, time, when) {
-                                                                records.push(record);
-                                                            }
-                                                        }
-                                                        s.external_page = Some((page, starred, records));
-                                                        s.hosted_cards = cards::from_hosted(&cards, h.key());
-                                                        s.hosted_chats = archive::chats_from_api(&messages, h.key());
-                                                        s.hosted_seen = Some((newest, page, starred));
-                                                    }
-                                                    Err(e) => {
-                                                        s.notice = e;
-                                                        s.hosted_seen = Some((newest, page, starred));
-                                                    }
-                                                }
-                                                s.refresh();
-                                                cx.notify();
+                                                s.accept_hosted_page(epoch,&h,(newest,page,starred),result,cx);
                                             })
                                             .is_err()
                                         {
@@ -2745,7 +2783,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         break;
                                     }
                                 }
-                                let Ok(params)=this.read_with(cx,|s,_|s.external.then(||(s.path.clone(),s.page,s.starred))) else {break};
+                                let Ok(params)=this.read_with(cx,|s,_|s.local_external().then(||(s.path.clone(),s.page,s.starred))) else {break};
                                 if let Some((path,page,starred))=params {
                                     let result=cx.background_executor().spawn(async move {
                                         let mut cmd=setup::cli(&path).ok()?;
@@ -2756,7 +2794,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         serde_json::from_slice::<serde_json::Value>(&out.stdout).ok()
                                     }).await;
                                     if this.update(cx,|s,cx|{
-                                        if s.page!=page || s.starred!=starred{return;}
+                                        if !s.accepts_external_page(page,starred){return;}
                                         if let Some(v)=result.and_then(|v| {
                                             let mut records=Vec::new();
                                             for r in v["messages"].as_array()? {
@@ -2799,7 +2837,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .detach();
                         let storage_file=cx.new(|cx|InputState::new(window,cx).placeholder("Path to private connection file"));
                         let form=connect::Form::new(&db,&endpoint,window,cx);
-                        let mut s = Dashboard {form, update:None, updating:false, checking:false, auto_update:login::launched_at_login(), update_status:"Waiting to check.".into(), checked_at:None,
+                        let mut s = Dashboard {vault:Default::default(),form, update:None, updating:false, checking:false, auto_update:login::launched_at_login(), update_status:"Waiting to check.".into(), checked_at:None,
                             storage_engine:None,storage_file,migrating:false,
                             db,
                             external, external_page:None, external_newest:0,
@@ -2829,7 +2867,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             relay_kit: None,
                             relay_busy: false,
                             code_rowid,
-                            session_key: hosted.as_ref().map(|h| h.key().to_string()),
+                            session_key: None,
                             hosted,
                             hosted_cards: Default::default(),
                             hosted_chats: Default::default(),
@@ -2877,7 +2915,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             sending: false,
                         };
                         if s.screen==Screen::Setup && s.step==1 {s.detect_domain(window,cx);}
-                        s.refresh();
+                        s.start_vault(window,cx);
                         s
                     })
                 },

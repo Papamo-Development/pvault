@@ -1,7 +1,9 @@
 mod browser;
 mod outbox;
+mod password_vault;
 mod plans;
 mod polar;
+mod rekey;
 mod sync;
 mod teams;
 mod webhooks;
@@ -39,6 +41,7 @@ const DENIED: Failure = StatusCode::UNAUTHORIZED;
 pub(crate) struct App {
     pub(crate) arrivals: tokio::sync::broadcast::Sender<Option<i64>>,
     pub(crate) pool: Pool,
+    fence_pool: Pool,
     pub(crate) plans: std::sync::Arc<plans::Cache>,
     exchange_key: String,
 }
@@ -307,10 +310,45 @@ async fn computer(
     Ok(Json(json!({"token":token,"expires_at":issued.get::<_, Option<i64>>(0)})).into_response())
 }
 async fn pair(State(a): State<App>, h: HeaderMap) -> Result<axum::response::Response, Failure> {
+    issue_phone_session(&a, &h, 1).await
+}
+async fn pair_shared(
+    State(a): State<App>,
+    h: HeaderMap,
+) -> Result<axum::response::Response, Failure> {
+    issue_phone_session(&a, &h, 2).await
+}
+async fn issue_phone_session(
+    a: &App,
+    h: &HeaderMap,
+    version: i16,
+) -> Result<axum::response::Response, Failure> {
     use axum::response::IntoResponse;
-    let id = identity(&a, &h, false).await?;
-    let gates = plans::gates(&a, id).await?;
-    let db = a.pool.get().await.map_err(|_| DOWN)?;
+    let id = if version == 2 {
+        password_vault::owner(a, h).await?.0
+    } else {
+        identity(a, h, false).await?
+    };
+    let gates = plans::gates(a, id).await?;
+    let mut conn = a.pool.get().await.map_err(|_| DOWN)?;
+    let db = conn.transaction().await.map_err(|_| DOWN)?;
+    let stored: i16 = db
+        .query_one(
+            "SELECT sms_key_version FROM accounts WHERE id=$1 FOR UPDATE",
+            &[&id],
+        )
+        .await
+        .map_err(|_| DOWN)?
+        .get(0);
+    if stored != 0 && stored != version {
+        return Err(StatusCode::CONFLICT);
+    }
+    if stored == 0 && version == 2 {
+        let occupied: bool = db.query_one("SELECT EXISTS(SELECT FROM archived_messages WHERE account_id=$1) OR EXISTS(SELECT FROM contact_cards WHERE account_id=$1) OR EXISTS(SELECT FROM chats WHERE account_id=$1) OR EXISTS(SELECT FROM outbox WHERE account_id=$1) OR EXISTS(SELECT FROM sessions WHERE account_id=$1 AND scope IN ('upload','computer','autofill') AND expires_at>now())", &[&id]).await.map_err(|_| DOWN)?.get(0);
+        if occupied {
+            return Err(StatusCode::CONFLICT);
+        }
+    }
     if let Some(max) = gates.max_phones {
         let phones: i64 = db
             .query_one(
@@ -333,6 +371,15 @@ async fn pair(State(a): State<App>, h: HeaderMap) -> Result<axum::response::Resp
     )
     .await
     .map_err(|_| DOWN)?;
+    if stored == 0 {
+        db.execute(
+            "UPDATE accounts SET sms_key_version=$2 WHERE id=$1",
+            &[&id, &version],
+        )
+        .await
+        .map_err(|_| DOWN)?;
+    }
+    db.commit().await.map_err(|_| DOWN)?;
     Ok(Json(json!({"token":token})).into_response())
 }
 // The phone's pairing page marks its upload token as opened; the inbox and that page poll the
@@ -430,8 +477,8 @@ async fn store(
     }
     tx.execute("INSERT INTO archived_messages(account_id,id,sender,body,contact_id,chat_id) VALUES($1,$2,$3,$4,$5,$6)",&[&user,&id,&m.sender,&m.body,&contact,&chat]).await.map_err(|_|DOWN)?;
     tx.execute(
-        "UPDATE sessions SET used_at=coalesce(used_at,now()), last_used_at=now(), client=coalesce($2,client) WHERE digest=$1 AND scope='upload'",
-        &[&bearer(&h)?, &device(&h)],
+        "UPDATE sessions SET used_at=coalesce(used_at,now()), last_used_at=now(), client=coalesce($2,client), supports_shared_kit=$3 WHERE digest=$1 AND scope='upload'",
+        &[&bearer(&h)?, &device(&h), &supports_shared_kit(&h)],
     )
     .await
     .map_err(|_| DOWN)?;
@@ -818,6 +865,13 @@ fn device(h: &HeaderMap) -> Option<&'static str> {
         None
     }
 }
+fn supports_shared_kit(headers: &HeaderMap) -> bool {
+    device(headers) == Some("Android")
+        && headers
+            .get("x-psms-recovery-version")
+            .is_some_and(|v| v == "2")
+}
+
 /// A phone ends its own pairing, so unpairing in pSMS for Android also removes it from the
 /// inbox's list of phones.
 async fn unpair(State(a): State<App>, h: HeaderMap) -> Result<StatusCode, Failure> {
@@ -839,8 +893,8 @@ async fn checkin(State(a): State<App>, h: HeaderMap) -> Result<StatusCode, Failu
     let db = a.pool.get().await.map_err(|_| DOWN)?;
     let found = db
         .execute(
-            "UPDATE sessions SET checked_in_at=now(), client=coalesce($2,client) WHERE digest=$1 AND scope='upload' AND expires_at>now()",
-            &[&digest, &device(&h)],
+            "UPDATE sessions SET checked_in_at=now(), client=coalesce($2,client), supports_shared_kit=$3 WHERE digest=$1 AND scope='upload' AND expires_at>now()",
+            &[&digest, &device(&h), &supports_shared_kit(&h)],
         )
         .await
         .map_err(|_| DOWN)?;
@@ -914,7 +968,7 @@ async fn phones(State(a): State<App>, h: HeaderMap) -> Reply {
                     floor(extract(epoch FROM used_at))::bigint,
                     floor(extract(epoch FROM last_used_at))::bigint, scope,
                     floor(extract(epoch FROM checked_in_at))::bigint,
-                    CASE WHEN isfinite(expires_at) THEN floor(extract(epoch FROM expires_at))::bigint END, client
+                    CASE WHEN isfinite(expires_at) THEN floor(extract(epoch FROM expires_at))::bigint END, client, supports_shared_kit
              FROM sessions WHERE account_id=$1 AND scope IN ('upload','computer','autofill') AND expires_at>now()
              ORDER BY last_used_at DESC NULLS LAST, expires_at DESC LIMIT 50",
             &[&user],
@@ -931,6 +985,7 @@ async fn phones(State(a): State<App>, h: HeaderMap) -> Reply {
         "checked_in_at": r.get::<_, Option<i64>>(5),
         "expires_at": r.get::<_, Option<i64>>(6),
         "client": r.get::<_, Option<String>>(7),
+        "supports_shared_kit": r.get::<_, bool>(8),
     })).collect::<Vec<_>>()})))
 }
 async fn remove_phone(
@@ -971,6 +1026,8 @@ async fn erase(State(a): State<App>, h: HeaderMap) -> Result<StatusCode, Failure
         .get(0);
     let tx = db.transaction().await.map_err(|_| DOWN)?;
     for sql in [
+        "DELETE FROM archive_rekeys WHERE account_id=$1",
+        "UPDATE accounts SET sms_key_version=0 WHERE id=$1",
         // Attachments and reactions go with their messages.
         "DELETE FROM archived_messages WHERE account_id=$1",
         "DELETE FROM contact_cards WHERE account_id=$1",
@@ -1094,10 +1151,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .connect_timeout(Duration::from_secs(4));
     let (arrivals, _) = tokio::sync::broadcast::channel(128);
     tokio::spawn(browser::listen(conf.clone(), arrivals.clone()));
+    let fence_pool = Pool::builder(Manager::new(conf.clone(), NoTls))
+        .max_size(16)
+        .build()?;
     let pool = Pool::builder(Manager::new(conf, NoTls))
         .max_size(4)
         .build()?;
     let app = App {
+        fence_pool,
         arrivals,
         pool,
         plans: Default::default(),
@@ -1111,6 +1172,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     webhooks::start(app.clone());
     let api = Router::new()
         .route("/readyz", get(ready))
+        .route(
+            "/password-vault",
+            get(password_vault::get_backup).put(password_vault::put_backup),
+        )
         .route("/auth/exchange", post(exchange))
         .route("/auth/session", delete(logout))
         .route("/me", get(me))
@@ -1141,6 +1206,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/webhooks/deliveries/{id}/replay", post(webhooks::replay))
         .route("/admin/accounts/{id}/plan", put(plans::admin_assign))
         .route("/pair", post(pair).delete(unpair))
+        .route("/pair/shared-kit", post(pair_shared))
         .route("/computers", post(computer))
         .route("/outbox", get(outbox::list).post(outbox::queue))
         .route("/outbox/claim", post(outbox::claim))
@@ -1177,6 +1243,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/events", get(browser::inbox_events))
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(axum::middleware::from_fn_with_state(app.clone(), throttle))
+        .layer(axum::middleware::from_fn_with_state(
+            app.clone(),
+            rekey::fence,
+        ))
         .with_state(app);
     axum::serve(
         tokio::net::TcpListener::bind((

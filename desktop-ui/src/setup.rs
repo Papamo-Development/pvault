@@ -127,7 +127,7 @@ impl Dashboard {
             .border_r_1()
             .border_color(self.color(0xd9dfe7))
             .child(img(self.logo.clone()).size(px(48.)))
-            .child(self.heading("Set up pSMS"));
+            .child(self.heading("Connect Messages"));
         for (i, label) in steps.iter().enumerate() {
             let active = i == self.step as usize;
             let reachable = i as u8 <= self.reached.max(self.step);
@@ -414,7 +414,7 @@ impl Dashboard {
                 self.setting_row(
                     "Recovery kit",
                     if self.session_key.is_some() {
-                        "Your 12 words as a PDF"
+                        "Your recovery words as a PDF"
                     } else {
                         "Unlock to save it again"
                     },

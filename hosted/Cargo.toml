@@ -5,6 +5,7 @@ edition = "2024"
 license = "AGPL-3.0-only"
 
 [dependencies]
+pvault-wire = { path = "../vault-store/wire" }
 futures-util = "0.3"
 subtle = "2"
 axum = "0.8"

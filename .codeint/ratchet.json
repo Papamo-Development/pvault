@@ -1,0 +1,103 @@
+{
+  "schema_version": 1,
+  "source_sets": {
+    "production": {
+      "cognitive_complexity": {
+        "ceiling": 0.4388,
+        "metric_version": 4
+      },
+      "duplication": {
+        "ceiling": 0.0386,
+        "metric_version": 4
+      },
+      "erosion": {
+        "ceiling": 0.6933,
+        "metric_version": 4
+      },
+      "hazards": {
+        "ceiling": 0.0316,
+        "metric_version": 4
+      },
+      "import_cycles": {
+        "ceiling": 0.0,
+        "metric_version": 5
+      },
+      "orphan_files": {
+        "ceiling": 0.0,
+        "metric_version": 4
+      },
+      "unresolved_imports": {
+        "ceiling": 0.008,
+        "metric_version": 1
+      },
+      "verbosity": {
+        "ceiling": 0.0001,
+        "metric_version": 5
+      }
+    },
+    "test": {
+      "cognitive_complexity": {
+        "ceiling": 0.28,
+        "metric_version": 4
+      },
+      "duplication": {
+        "ceiling": 0.0,
+        "metric_version": 4
+      },
+      "erosion": {
+        "ceiling": 0.4005,
+        "metric_version": 4
+      },
+      "hazards": {
+        "ceiling": 0.0,
+        "metric_version": 4
+      },
+      "import_cycles": {
+        "ceiling": 0.0,
+        "metric_version": 5
+      },
+      "unresolved_imports": {
+        "ceiling": 0.0,
+        "metric_version": 1
+      },
+      "verbosity": {
+        "ceiling": 0.0,
+        "metric_version": 5
+      }
+    }
+  },
+  "dependencies": {
+    "dependency_catalogs_and_overrides": {
+      "ceiling": 0.0,
+      "metric_version": 1
+    },
+    "dev_in_production_dependencies": {
+      "ceiling": 0.0,
+      "metric_version": 3
+    },
+    "test_only_dependencies": {
+      "ceiling": 0.0,
+      "metric_version": 1
+    },
+    "type_only_dependencies": {
+      "ceiling": 0.0,
+      "metric_version": 1
+    },
+    "unlisted_binaries": {
+      "ceiling": 0.0,
+      "metric_version": 1
+    },
+    "unlisted_dependencies": {
+      "ceiling": 0.023,
+      "metric_version": 4
+    },
+    "unused_dependencies": {
+      "ceiling": 0.1386,
+      "metric_version": 4
+    },
+    "unused_optional_dependencies": {
+      "ceiling": 0.0,
+      "metric_version": 1
+    }
+  }
+}

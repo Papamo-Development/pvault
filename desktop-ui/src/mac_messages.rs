@@ -636,7 +636,7 @@ pub fn seal_bytes(key: &str, bytes: &[u8]) -> Option<String> {
     use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::Aead};
     let mut nonce = [0u8; 12];
     getrandom::fill(&mut nonce).ok()?;
-    let sealed = Aes256Gcm::new_from_slice(key.as_bytes())
+    let sealed = Aes256Gcm::new_from_slice(&crate::recovery::aes_key_bytes(key)?)
         .ok()?
         .encrypt(Nonce::from_slice(&nonce), bytes)
         .ok()?;
@@ -652,7 +652,7 @@ pub fn open_bytes(key: &str, envelope: &str) -> Option<Vec<u8>> {
     if bytes.len() <= 28 {
         return None;
     }
-    Aes256Gcm::new_from_slice(key.as_bytes())
+    Aes256Gcm::new_from_slice(&crate::recovery::aes_key_bytes(key)?)
         .ok()?
         .decrypt(Nonce::from_slice(&bytes[..12]), &bytes[12..])
         .ok()
@@ -663,7 +663,7 @@ pub fn open_json(key: &str, envelope: &str) -> Option<Value> {
     if bytes.len() <= 28 {
         return None;
     }
-    let clear = Aes256Gcm::new_from_slice(key.as_bytes())
+    let clear = Aes256Gcm::new_from_slice(&crate::recovery::aes_key_bytes(key)?)
         .ok()?
         .decrypt(Nonce::from_slice(&bytes[..12]), &bytes[12..])
         .ok()?;

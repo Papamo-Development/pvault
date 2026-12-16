@@ -1,4 +1,4 @@
-mod recovery;
+use papamo_sms::recovery;
 // The first spelling that is set, even when explicitly empty: PVAULT_ (the umbrella name), then PSMS_,
 // then PAPAMO_. With none set, PSMS_, which the guides still document.
 #[macro_export]

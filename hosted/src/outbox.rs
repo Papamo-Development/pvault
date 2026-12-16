@@ -150,7 +150,9 @@ pub async fn claim(State(a): State<App>, h: HeaderMap, Query(Wait { wait }): Que
     }
 }
 async fn take(a: &App, h: &HeaderMap, user: i64) -> Result<serde_json::Value, Failure> {
-    let db = a.pool.get().await.map_err(|_| DOWN)?;
+    let mut conn = a.pool.get().await.map_err(|_| DOWN)?;
+    let db = crate::rekey::write_transaction(&mut conn).await?;
+    crate::rekey::authorize(&db, &crate::bearer(h)?, Some(user), h, false).await?;
     // The inbox shows when the sending device last checked in, so a waiting reply explains
     // itself. A phone's `last_used_at` is its last stored message, so it has its own column.
     db.execute(
@@ -194,6 +196,7 @@ async fn take(a: &App, h: &HeaderMap, user: i64) -> Result<serde_json::Value, Fa
         .await
         .map_err(|_| DOWN)?
         .get(0);
+    db.commit().await.map_err(|_| DOWN)?;
     Ok(json!({"messages": rows.iter().map(|r| json!({
         "id": r.get::<_, String>(0), "envelope": r.get::<_, Option<String>>(1),
     })).collect::<Vec<_>>(), "newest": newest}))
