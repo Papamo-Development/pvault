@@ -5,12 +5,15 @@ edition = "2024"
 license = "AGPL-3.0-only"
 
 [dependencies]
+pvault-icons = { path = "../site-icons" }
 keepassxcr = { version = "0.3.1", default-features = false }
 percent-encoding = "2"
 pvault-store = { path = "../vault-store" }
 plist = "1.10.4"
 getrandom = "0.4.3"
 ring = "0.17"
+regex = "1"
+zxcvbn = "3"
 axum = "0.8.9"
 tokio = { version = "1", features = ["net", "rt", "time", "sync"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }

@@ -1,5 +1,6 @@
 pub mod backup;
 mod local;
+pub mod manage;
 use keepassxcr::crypto::KdfConfig;
 use keepassxcr::format::KdbxVersion;
 use keepassxcr::{Credentials, Entry, Group, KdbxFile};

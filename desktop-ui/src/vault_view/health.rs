@@ -89,8 +89,8 @@ impl OpenVault {
     }
 }
 
-fn weak(password: &str) -> bool {
-    password.chars().count() < 15 || password.chars().take(64).collect::<HashSet<_>>().len() < 5
+pub(super) fn weak(password: &str) -> bool {
+    password.chars().count() < 15 || zxcvbn::zxcvbn(password, &[]).score() < zxcvbn::Score::Three
 }
 
 impl Report {

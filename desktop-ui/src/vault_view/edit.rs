@@ -45,12 +45,33 @@ impl Dashboard {
             (0, entry.title().to_owned()),
             (1, entry.username().to_owned()),
             (4, entry.url().to_owned()),
+            (5, entry.notes().into()),
+            (6, entry.tags().join(";")),
+            (
+                7,
+                if entry.times().expires {
+                    entry.times().expiry.to_iso()
+                } else {
+                    String::new()
+                },
+            ),
         ];
+        self.vault.page = Default::default();
+        self.vault.draft = Some(entry.clone());
+        self.vault.panel = None;
         self.vault.edit_id = Some(row.id);
         self.vault.editing = true;
         self.vault.adding_auth = false;
         self.reset_fields(w, cx);
         for (index, value) in values {
+            if index == 5 {
+                self.vault
+                    .notes
+                    .as_ref()
+                    .unwrap()
+                    .update(cx, |input, cx| input.set_value(value, w, cx));
+                continue;
+            }
             self.vault.fields[index].update(cx, |input, cx| input.set_value(value, w, cx));
         }
         self.touch_vault();
@@ -69,6 +90,23 @@ impl Dashboard {
             cx.notify();
             return;
         }
+        if let (Some(e), Some(draft)) = (
+            file.database.root_mut().entry_by_uuid_mut(id),
+            &self.vault.draft,
+        ) {
+            self.apply_draft(e, draft);
+        }
+        if let Some(e) = file.database.root_mut().entry_by_uuid_mut(id)
+            && let Err(msg) = self.metadata(e, cx)
+        {
+            self.notice = msg.into();
+            cx.notify();
+            return;
+        }
+        self.commit_file(file, w, cx);
+    }
+    pub(super) fn commit_file(&mut self, file: KdbxFile, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(v) = &self.vault.opened else { return };
         match &v.source {
             Source::Local { .. } => self.save_local(file, w, cx),
             Source::Papamo(cloud) => {
@@ -79,6 +117,40 @@ impl Dashboard {
     }
 }
 
+impl Dashboard {
+    pub(super) fn metadata(&self, e: &mut Entry, cx: &Context<Self>) -> Result<(), &'static str> {
+        let field = |i: usize| self.vault.fields[i].read(cx).value().to_string();
+        e.set_notes(
+            self.vault
+                .notes
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .value()
+                .to_string(),
+        );
+        if e.tags().join(";") != field(6) {
+            e.set_tags(&field(6));
+        }
+        let value = field(7);
+        let raw = value.trim();
+        if raw.is_empty() {
+            e.times_mut().expires = false;
+            return Ok(());
+        }
+        let iso = if raw.len() == 10 {
+            format!("{raw}T23:59:59Z")
+        } else {
+            raw.to_owned()
+        };
+        let expiry = keepassxcr::model::Timestamp::parse(&iso)
+            .filter(|_| iso.contains('T') && iso.contains('-'))
+            .ok_or("Enter a valid expiry date or leave it blank.")?;
+        e.times_mut().expires = true;
+        e.times_mut().expiry = expiry;
+        Ok(())
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::{Database, Entry, ExposeSecret, KdbxFile, update_login};

@@ -57,6 +57,7 @@
       "include": [
         "build.rs",
         "vault-store",
+        "site-icons",
         "desktop-ui",
         "hosted",
         "src",

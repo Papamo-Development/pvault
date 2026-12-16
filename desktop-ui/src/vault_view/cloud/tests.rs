@@ -41,6 +41,12 @@ fn single_kit_opens_three_surfaces_and_rejects_stale_password_writes() {
     let mut file = KdbxFile::new(Database::new("Personal".into()));
     let mut entry = Entry::new("Login".into());
     entry.set_password(Uuid::new_v4().to_string().into());
+    entry
+        .attachments_mut()
+        .push(keepassxcr::model::Attachment::new(
+            "sample.bin".into(),
+            vec![4, 8, 15, 16],
+        ));
     file.database.root_mut().entries_mut().push(entry);
     let envelope = a.keys.seal(file, 2).unwrap();
     let b = session();
@@ -57,6 +63,7 @@ fn single_kit_opens_three_surfaces_and_rejects_stale_password_writes() {
         .unwrap();
     assert_eq!(db.rows.len(), 2);
     assert!(db.visible(0, false) && !db.visible(1, false) && db.visible(1, true));
+    assert!(db.file.database.root().entries()[0].attachments()[0].data() == [4, 8, 15, 16]);
     let account = db.rows[1].account.as_ref().unwrap();
     assert!(account.algorithm == "SHA-256" && account.period == 45);
     let cloud = db.cloud().unwrap();

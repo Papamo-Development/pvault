@@ -127,7 +127,22 @@ fn in_place_save_advances_revision_and_rejects_stale_edits() {
     assert!(latest.path() == path.canonicalize().unwrap());
     let reopened = KdbxFile::open(&path, &credentials).unwrap();
     assert!(reopened.database.root().entry_by_uuid(id).unwrap().title() == "Second");
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    let backup = dir.path().join("same.kdbx.pvault.bak");
+    assert!(std::fs::read(&backup).unwrap() == after);
+    let new = Credentials::password(Uuid::new_v4().to_string());
+    assert!(latest.change_password(&new, &credentials).is_err());
+    latest.change_password(&credentials, &new).unwrap();
+    for target in [&path, &backup] {
+        assert!(KdbxFile::open(target, &credentials).is_err());
+        assert!(
+            KdbxFile::open(target, &new)
+                .unwrap()
+                .database
+                .root()
+                .entry_by_uuid(id)
+                .is_some()
+        );
+    }
 }
 
 #[test]
@@ -157,4 +172,45 @@ fn failed_publish_keeps_the_last_readable_vault() {
     std::fs::rename(&path, &moved).unwrap();
     assert!(local.save(file, &credentials).is_err());
     assert!(!path.exists() && KdbxFile::open(moved, &credentials).is_ok());
+}
+
+#[test]
+fn key_file_is_required_after_password_rotation() {
+    use super::local_keys::local_credentials;
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("composite.kdbx");
+    let key = dir.path().join("fixture.key");
+    std::fs::write(&key, Uuid::new_v4().simple().to_string()).unwrap();
+    let factor = keepassxcr::crypto::KeyFile::load(&key).unwrap();
+    let old = local_credentials(&Uuid::new_v4().to_string(), Some(factor.clone()));
+    let password = Uuid::new_v4().to_string();
+    let new = local_credentials(&password, Some(factor));
+    pvault_store::save_new(KdbxFile::new(Database::new("Root".into())), &old, &path).unwrap();
+    let (local, _) = pvault_store::LocalVault::open(&path, &old).unwrap();
+    local.change_password(&old, &new).unwrap();
+    assert!(KdbxFile::open(&path, &Credentials::password(password)).is_err());
+    assert!(KdbxFile::open(&path, &new).is_ok());
+}
+#[test]
+fn scoped_search_ignores_secrets_unless_explicit() {
+    use super::search::Query;
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("search.kdbx");
+    let mut db = Database::new("Root".into());
+    let mut e = Entry::new("Example Site".into());
+    e.set_tags("work;mail");
+    e.set_notes("two words".into());
+    e.times_mut().expires = true;
+    e.times_mut().expiry = keepassxcr::model::Timestamp::from_secs(1);
+    let value = Uuid::new_v4().to_string();
+    e.set_password(value.clone().into());
+    db.root_mut().entries_mut().push(e);
+    let creds = Credentials::password(Uuid::new_v4().to_string());
+    pvault_store::save_new(KdbxFile::new(db), &creds, &path).unwrap();
+    let v = OpenVault::load(path, creds).unwrap();
+    let matches = |q: &str| Query::parse(q).matches(&v, 0);
+    assert!(matches("tag:work is:expired -user:bob notes:\"two words\""));
+    assert!(matches("t:example*") && !matches("title:+example"));
+    assert!(!matches(&value) && matches(&format!("pw:{value}")));
+    assert!(!matches("title:*["));
 }

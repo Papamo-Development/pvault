@@ -100,7 +100,8 @@ impl Cache {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cache, Connection, Cursor, Uuid, picture};
+    use super::{Cache, Connection, Uuid, picture};
+    use std::io::Cursor;
     #[test]
     fn cached_icons_and_misses_are_private_scoped_and_expire() {
         let db = Connection::open_in_memory().unwrap();

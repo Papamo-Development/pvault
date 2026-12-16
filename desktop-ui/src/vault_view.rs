@@ -1,5 +1,15 @@
 mod cloud;
+mod generate;
+mod local_keys;
+use local_keys::{local_credentials, pick_file};
+mod search;
+mod tools;
+mod workspace;
+use pvault_store::manage::{Change, Item};
+use tools::Panel;
+use workspace::{Preview, Sort};
 mod edit;
+mod editor;
 mod health;
 mod icons;
 mod onboarding;
@@ -28,16 +38,9 @@ struct Row {
     title: String,
     user: String,
     url: String,
-}
-
-impl Row {
-    fn matches(&self, auth: bool, query: &str) -> bool {
-        (!auth || self.account.is_some())
-            && (query.is_empty()
-                || [&self.title, &self.user, &self.url]
-                    .iter()
-                    .any(|s| s.to_lowercase().contains(query)))
-    }
+    notes: String,
+    modified: String,
+    attached: bool,
 }
 
 struct Folder {
@@ -65,6 +68,25 @@ struct OpenVault {
 }
 
 impl OpenVault {
+    fn resolved_password(&self, entry: &Entry) -> String {
+        use keepassxcr::model::placeholders::{Context, resolve};
+        let value = entry.password().expose_secret();
+        if !value.contains('{') {
+            return value.to_owned();
+        }
+        let database = match &self.source {
+            Source::Local { local, .. } => local.path(),
+            Source::Papamo(_) => std::path::Path::new(""),
+        };
+        resolve(
+            entry,
+            value,
+            Context {
+                root: self.file.database.root(),
+                database,
+            },
+        )
+    }
     fn visible(&self, index: usize, auth: bool) -> bool {
         let row = &self.rows[index];
         if auth {
@@ -103,11 +125,9 @@ impl OpenVault {
             &mut result.skipped,
         );
         let mut identifiers = std::collections::HashSet::new();
-        if !result
-            .folders
-            .iter()
-            .map(|f| f.id)
-            .chain(result.rows.iter().map(|r| r.id))
+        let root = result.file.database.root();
+        if !std::iter::once(root.uuid())
+            .chain(root.descendant_uuids())
             .all(|id| identifiers.insert(id))
         {
             return Err("This vault contains duplicate identifiers. Repair it before opening.");
@@ -195,6 +215,20 @@ fn index(
             title,
             user,
             url: entry.url().into(),
+            notes: if entry.protected_fields().contains("Notes") {
+                String::new()
+            } else {
+                entry
+                    .notes()
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .chars()
+                    .take(160)
+                    .collect()
+            },
+            modified: entry.times().last_modification.to_iso(),
+            attached: !entry.attachments().is_empty(),
         });
     }
     for child in group.groups() {
@@ -205,20 +239,31 @@ fn index(
 
 #[derive(Default)]
 pub(super) struct VaultView {
+    panel: Option<Panel>,
+    preview: Preview,
+    order: Sort,
+    descending: bool,
+    parked: Vec<OpenVault>,
     health_open: bool,
     opened: Option<OpenVault>,
     selected: Option<usize>,
     folder: usize,
     path: Option<PathBuf>,
+    key_file: Option<keepassxcr::crypto::KeyFile>,
     create: bool,
     editing: bool,
+    draft: Option<Entry>,
+    generator: Option<generate::Generator>,
+    page: editor::Page,
     edit_id: Option<Uuid>,
+    pending_selection: Option<Uuid>,
     adding_auth: bool,
     busy: bool,
     syncing: bool,
     sync_due: Option<Instant>,
     sync_error: Option<&'static str>,
     epoch: u64,
+    notes: Option<Entity<input::TextareaState>>,
     fields: Vec<Entity<InputState>>,
     search: Option<Entity<InputState>>,
     copied: Option<ClipboardCopy>,
@@ -231,12 +276,19 @@ impl VaultView {
     }
 }
 
-const FIELDS: [&str; 5] = [
+const FIELDS: [&str; 12] = [
     "Title",
     "Username",
     "Password",
     "Setup link (otpauth://totp/…)",
     "Website or domain (optional)",
+    "Notes",
+    "Tags (separate with semicolons)",
+    "Expires (YYYY-MM-DD or UTC timestamp)",
+    "Length",
+    "Current password",
+    "Field name",
+    "Protected value",
 ];
 
 impl Dashboard {
@@ -292,6 +344,7 @@ impl Dashboard {
         if self.screen == tab {
             return;
         }
+        self.vault.generator = None;
         if tab == Screen::Inbox {
             self.show(Screen::Inbox, cx);
             return;
@@ -308,6 +361,9 @@ impl Dashboard {
         {
             self.vault.folder = 0;
         }
+        if self.vault.panel.take().is_some() {
+            self.reset_fields(window, cx);
+        }
         self.screen = tab;
         self.vault.selected = None;
         self.vault.last_used = Some(Instant::now());
@@ -315,9 +371,10 @@ impl Dashboard {
         cx.notify();
     }
     fn vault_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search entries"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search entries…"));
         cx.subscribe(&search, |s, _, event: &input::InputEvent, cx| {
             if matches!(event, input::InputEvent::Change) {
+                s.vault.panel = None;
                 s.vault.selected = None;
                 s.vault.last_used = Some(Instant::now());
                 cx.notify();
@@ -328,19 +385,29 @@ impl Dashboard {
         self.reset_fields(window, cx);
     }
     fn reset_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.vault.generator = None;
+        let notes = cx.new(|cx| input::TextareaState::new(window, cx).auto_grow(2, 4));
+        cx.subscribe(&notes, |s, _, _: &input::InputEvent, _| s.touch_vault())
+            .detach();
+        self.vault.notes = Some(notes);
         self.vault.fields = FIELDS
             .iter()
             .enumerate()
             .map(|(i, label)| {
-                let label = if self.vault.create && i == 3 {
-                    "Confirm password"
-                } else {
-                    *label
+                let label = match (self.vault.panel, i) {
+                    (_, 2) if self.vault.edit_id.is_some() => {
+                        "Leave blank to keep current password"
+                    }
+                    (Some(Panel::Group), 0) => "Group name",
+                    (Some(Panel::Password), 2) => "New password",
+                    (Some(Panel::Password), 3) => "Confirm new password",
+                    (_, 3) if self.vault.create => "Confirm password",
+                    _ => *label,
                 };
                 let input = cx.new(|cx| {
                     InputState::new(window, cx)
                         .placeholder(label)
-                        .masked(matches!(i, 2 | 3))
+                        .masked(matches!(i, 2 | 3 | 9 | 11))
                 });
                 cx.subscribe(&input, |s, _, _: &input::InputEvent, _| {
                     s.vault.last_used = Some(Instant::now())
@@ -385,30 +452,25 @@ impl Dashboard {
         }
     }
     fn choose_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Open KDBX".into()),
-        });
+        let picked = pick_file("Open KDBX", cx);
         let epoch = self.vault.epoch;
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
+            let Some(path) = picked.await else { return };
             let _ = this.update_in(cx, |s, w, cx| {
                 if epoch != s.vault.epoch {
                     return;
                 }
-                if s.has_open_vault() {
+                if s.vault.busy {
+                    return;
+                }
+                if s.in_cloud() {
                     s.lock_app(w, cx);
-                } else {
+                } else if !s.has_open_vault() {
                     s.lock_vault(cx);
                 }
+                s.vault.panel = None;
                 s.vault_inputs(w, cx);
+                s.vault.key_file = None;
                 s.vault.path = Some(path);
                 s.vault.last_used = Some(Instant::now());
                 s.vault.fields[2].update(cx, |i, cx| i.focus(w, cx));
@@ -440,22 +502,52 @@ impl Dashboard {
                     return;
                 }
                 s.vault.busy = false;
-                match result {
-                    Ok(vault) => {
-                        let edited = s.vault.edit_id;
-                        s.enter_vault(vault, w, cx);
-                        if let Some(id) = edited
-                            && let Some(v) = &s.vault.opened
-                        {
-                            s.vault.selected = v.rows.iter().position(|r| r.id == id);
-                        }
-                    }
-                    Err(message) => s.notice = message.into(),
-                }
+                s.finish_operation(result, w, cx);
                 cx.notify();
             });
         })
         .detach();
+    }
+    fn finish_operation(
+        &mut self,
+        result: Result<OpenVault, &'static str>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let vault = match result {
+            Ok(v) => v,
+            Err(message) => {
+                self.vault.pending_selection = None;
+                self.notice = message.into();
+                return;
+            }
+        };
+        let edited = self.vault.pending_selection.take().or(self.vault.edit_id);
+        if self.vault.path.is_some() && self.has_open_vault() {
+            if self.already_open(&vault) {
+                self.notice = "This vault is already open.".into();
+                return;
+            }
+            self.switch_vault(vault, w, cx);
+        } else {
+            self.enter_vault(vault, w, cx);
+        }
+        if let (Some(id), Some(v)) = (edited, &self.vault.opened) {
+            self.vault.selected = v.rows.iter().position(|r| r.id == id);
+            self.vault.folder = v.folders.iter().position(|f| f.id == id).unwrap_or(0);
+        }
+    }
+    fn already_open(&self, v: &OpenVault) -> bool {
+        let Source::Local { local, .. } = &v.source else {
+            return false;
+        };
+        self.vault
+            .opened
+            .iter()
+            .chain(self.vault.parked.iter())
+            .any(
+                |v| matches!(&v.source,Source::Local{local:other,..} if other.path()==local.path()),
+            )
     }
     fn submit_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.vault.busy {
@@ -467,16 +559,35 @@ impl Dashboard {
         }
         let field = |i: usize| self.vault.fields[i].read(cx).value().to_string();
         let password = Zeroizing::new(field(2));
-        if !self.vault.editing && password.is_empty() {
+        if !self.vault.editing && password.is_empty() && self.vault.key_file.is_none() {
             self.notice = "Enter your vault password.".into();
             cx.notify();
             return;
         }
         if let Some(path) = self.vault.path.clone() {
-            let credentials = Credentials::password(password.to_string());
+            let credentials = local_credentials(&password, self.vault.key_file.clone());
             self.run_vault(window, cx, move || OpenVault::load(path, credentials));
             return;
         }
+        if self.vault.opened.is_some() {
+            self.add_record(window, cx);
+            return;
+        }
+        if *password != *Zeroizing::new(field(3)) {
+            self.notice = "The passwords differ. Enter them again.".into();
+            cx.notify();
+            return;
+        }
+        self.save_copy(
+            KdbxFile::new(Database::new("Personal".into())),
+            local_credentials(&password, self.vault.key_file.clone()),
+            window,
+            cx,
+        );
+    }
+    fn add_record(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let field = |i: usize| self.vault.fields[i].read(cx).value().to_string();
+        let password = Zeroizing::new(field(2));
         if let Some(vault) = &self.vault.opened {
             let link = Zeroizing::new(field(3));
             let mut entry =
@@ -488,7 +599,16 @@ impl Dashboard {
                         return;
                     }
                 };
+            if let Some(draft) = &self.vault.draft {
+                self.apply_draft(&mut entry, draft);
+                entry.set_uuid(draft.uuid());
+            }
             entry.set_url(field(4).trim().to_owned());
+            if let Err(msg) = self.metadata(&mut entry, cx) {
+                self.notice = msg.into();
+                cx.notify();
+                return;
+            }
             let mut file = vault.file.clone();
             if let Some(cloud) = vault.cloud().cloned() {
                 let folder = vault.folders[self.vault.folder].id;
@@ -505,19 +625,7 @@ impl Dashboard {
             };
             group.entries_mut().push(entry);
             self.save_local(file, window, cx);
-            return;
         }
-        if *password != *Zeroizing::new(field(3)) {
-            self.notice = "The passwords differ. Enter them again.".into();
-            cx.notify();
-            return;
-        }
-        self.save_copy(
-            KdbxFile::new(Database::new("Personal".into())),
-            Credentials::password(password.to_string()),
-            window,
-            cx,
-        );
     }
     fn save_local(&mut self, file: KdbxFile, w: &mut Window, cx: &mut Context<Self>) {
         let Some(Source::Local { local, credentials }) =
@@ -607,7 +715,7 @@ impl Dashboard {
 
                 (account.code(time), account.remaining(time).min(30))
             }
-            CopyField::Password => (entry.password().expose_secret().to_string(), 30),
+            CopyField::Password => (vault.resolved_password(entry), 30),
             CopyField::Username => (row.user.clone(), 30),
         };
         if text.is_empty() {
@@ -644,13 +752,13 @@ impl Dashboard {
     fn form_spec(&self) -> (&'static str, &'static str, &'static [usize]) {
         if self.vault.edit_id.is_some() {
             return (
-                "Edit login",
+                "Edit Entry",
                 if self.in_cloud() {
                     "Save and sync"
                 } else {
                     "Save"
                 },
-                &[0, 4, 1, 2],
+                &[0, 4, 1, 2, 5, 6, 7],
             );
         }
         match (
@@ -660,20 +768,18 @@ impl Dashboard {
         ) {
             (true, true, _) if self.in_cloud() => ("Add authenticator", "Save and sync", &[3]),
             (true, false, _) if self.in_cloud() => {
-                ("Add password", "Save and sync", &[0, 4, 1, 2, 3])
+                ("New Entry", "Save and sync", &[0, 4, 1, 2, 3, 5, 6, 7])
             }
             (true, true, _) => ("Add authenticator", "Save", &[0, 1, 3]),
-            (true, false, _) => ("Add entry", "Save", &[0, 4, 1, 2, 3]),
+            (true, false, _) => ("New Entry", "Save", &[0, 4, 1, 2, 3, 5, 6, 7]),
             (_, _, true) => ("Create your pVault", "Create vault…", &[2, 3]),
-            _ => ("Unlock pVault", "Unlock", &[2]),
+            _ => ("Unlock pVault Database", "Unlock", &[2]),
         }
     }
     fn form_height(&self) -> f32 {
         match self.form_spec().2.len() {
-            5 => 555.,
-            4 => 490.,
             3 => 440.,
-            _ => 270.,
+            _ => 410.,
         }
     }
     fn entry_form(&self, cx: &mut Context<Self>) -> Div {
@@ -681,58 +787,56 @@ impl Dashboard {
         let mut form = div()
             .v_flex()
             .w_full()
-            .max_w(px(436.))
+            .max_w(px(680.))
             .p_5()
             .gap_3()
             .child(self.heading(title));
         if let Some(path) = &self.vault.path {
-            form = form.child(self.caption(filename(path)));
+            form = form.child(self.caption(path.display().to_string()).truncate());
         }
         for &i in indices {
+            if i == 5 {
+                form = form.child(
+                    div()
+                        .v_flex()
+                        .gap_1()
+                        .child(self.caption("Notes"))
+                        .child(input::Textarea::new(self.vault.notes.as_ref().unwrap())),
+                );
+                continue;
+            }
             let label = self.field_label(i);
-            form = form.child(
-                div()
-                    .v_flex()
-                    .gap_1()
-                    .child(self.caption(label))
-                    .child(Input::new(&self.vault.fields[i])),
-            );
+            form = form.child(div().v_flex().gap_1().child(self.caption(label)).child(
+                if i == 2 && self.vault.create {
+                    self.password_input(cx)
+                } else {
+                    Input::new(&self.vault.fields[i]).when(i == 2, |input| input.mask_toggle())
+                },
+            ));
         }
+        if !self.vault.editing {
+            form = form.child(self.key_file_control(cx));
+        }
+
         if self.vault.editing && self.in_cloud() {
             form = form.child(self.caption(
                 "Changes are encrypted on this device and synced to your Papamo account.",
             ));
         }
-        form.child(
-            div()
-                .h_flex()
-                .gap_2()
-                .child(
-                    Button::new("save-vault")
-                        .primary()
-                        .label(action)
-                        .on_click(cx.listener(|s, _, w, cx| s.submit_vault(w, cx))),
-                )
-                .child(
-                    Button::new("cancel-vault")
-                        .label(if self.vault.path.is_some() {
-                            "Choose another vault"
-                        } else {
-                            "Cancel"
-                        })
-                        .on_click(cx.listener(|s, _, w, cx| {
-                            s.reset_fields(w, cx);
-                            s.vault.editing = false;
-                            s.vault.edit_id = None;
-                            s.vault.path = None;
-                            s.vault.create = false;
-                            s.notice.clear();
-                            cx.notify();
-                        })),
-                ),
-        )
+        form.child(self.form_actions(action, cx))
     }
     pub(super) fn vault_view(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let body = self.vault_surface(window, cx);
+        if let Some(g) = &self.vault.generator {
+            return div()
+                .relative()
+                .size_full()
+                .child(body)
+                .child(self.generator_popup(g, cx));
+        }
+        body
+    }
+    fn vault_surface(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let centered = div()
             .v_flex()
             .size_full()
@@ -745,13 +849,7 @@ impl Dashboard {
                 .child(self.papamo_choice(cx));
         }
         if self.vault.busy {
-            return centered.child(if self.vault.editing && !self.in_cloud() {
-                "Saving encrypted vault…"
-            } else if self.signed_in() {
-                "Syncing with Papamo…"
-            } else {
-                "Opening encrypted vault…"
-            });
+            return centered.child(self.busy_label());
         }
         if self.awaiting_cloud_kit() {
             return self.cloud_unlock_view(cx);
@@ -759,21 +857,17 @@ impl Dashboard {
         if self.unlock_box && self.vault.opened.is_some() {
             return self.archive_step(cx);
         }
+        if let (Some(panel), Some(v)) = (
+            self.vault.panel.filter(|p| !matches!(p, Panel::Entry(_))),
+            &self.vault.opened,
+        ) {
+            return self.tools_view(v, panel, cx);
+        }
+        if self.vault.editing && !self.vault.adding_auth {
+            return self.login_editor(cx);
+        }
         if self.vault.show_form() {
-            return div().size_full().child(
-                div()
-                    .id("vault-form")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .child(
-                        centered
-                            .min_h(px(self.form_height()))
-                            .child(self.entry_form(cx))
-                            .when(self.vault.path.is_some(), |d| {
-                                d.child(self.papamo_choice(cx))
-                            }),
-                    ),
-            );
+            return self.form_scroll(centered, cx);
         }
         let Some(vault) = &self.vault.opened else {
             return self.welcome(centered, cx);
@@ -784,6 +878,32 @@ impl Dashboard {
             .size_full()
             .child(self.icon_permission(vault, cx))
             .child(div().flex_1().min_h_0().child(content))
+    }
+    fn busy_label(&self) -> &'static str {
+        if self.vault.editing && !self.in_cloud() {
+            "Saving encrypted vault…"
+        } else if self.signed_in() {
+            "Syncing with Papamo…"
+        } else {
+            "Opening encrypted vault…"
+        }
+    }
+    fn form_scroll(&self, centered: Div, cx: &mut Context<Self>) -> Div {
+        div().size_full().child(
+            div()
+                .id("vault-form")
+                .size_full()
+                .overflow_y_scroll()
+                .child(
+                    centered
+                        .min_h(px(self.form_height()))
+                        .child(self.entry_form(cx))
+                        .when(
+                            self.vault.path.is_some() && self.vault.opened.is_none(),
+                            |d| d.child(self.papamo_choice(cx)),
+                        ),
+                ),
+        )
     }
     fn password_workspace(
         &self,
@@ -798,25 +918,22 @@ impl Dashboard {
     }
     fn welcome(&self, centered: Div, cx: &mut Context<Self>) -> Div {
         centered
-            .child(img(self.logo.clone()).size(px(54.)))
+            .child(img(self.logo.clone()).size(px(82.)))
             .child(self.heading("Welcome to pVault"))
-            .child(self.caption(
-                "Sync passwords, authenticators and messages with your pSMS recovery kit.",
-            ))
-            .child(self.papamo_choice(cx))
-            .child(self.caption("Or use a local vault"))
             .child(
                 div()
                     .h_flex()
                     .flex_wrap()
                     .gap_3()
                     .mt_2()
+                    .justify_center()
+                    .child(self.papamo_choice(cx))
                     .child(
-                        button("files", "Open existing vault…")
+                        button("files", "Open Database…")
                             .on_click(cx.listener(|s, _, w, cx| s.choose_vault(w, cx))),
                     )
                     .child(
-                        button("add-destination", "Create vault").on_click(cx.listener(
+                        button("add-destination", "Create Database").on_click(cx.listener(
                             |s, _, w, cx| {
                                 s.vault.create = true;
                                 s.vault_inputs(w, cx);
@@ -837,19 +954,22 @@ impl Dashboard {
             .as_ref()
             .map(|search| search.read(cx).value().trim().to_lowercase())
             .unwrap_or_default();
-        let visible: Vec<_> = vault.folders[self.vault.folder]
+        let parsed = search::Query::parse(&query);
+        let mut visible: Vec<_> = vault.folders[self.vault.folder]
             .range
             .clone()
-            .filter(|&i| vault.visible(i, auth) && vault.rows[i].matches(auth, &query))
+            .filter(|&i| vault.visible(i, auth) && parsed.matches(vault, i))
             .collect();
+        self.order(vault, &mut visible);
         let current = self
             .vault
             .selected
             .filter(|i| visible.contains(i))
             .or_else(|| visible.first().copied());
         let left = self.groups(vault, auth, wide, cx);
-        let toolbar = self.toolbar(auth, cx);
-        let header = self.vault_header(auth, wide);
+        let toolbar = self.toolbar(vault, current, auth, cx);
+        let extended = !auth && window.viewport_size().width >= px(1080.);
+        let header = self.vault_header(auth, wide, extended, cx);
         let time = now();
         let mut list = div()
             .id("vault-list")
@@ -858,28 +978,36 @@ impl Dashboard {
             .min_h_0()
             .overflow_y_scroll();
         if visible.is_empty() {
-            list = list.child(div().p_5().child(self.caption(if !query.is_empty() {
-                "No matching entries."
-            } else if auth {
-                "No authenticators in this group. Add a setup link to get started."
-            } else {
-                "No entries in this group."
-            })));
+            list = list.child(div().p_5().child(self.caption(empty_message(auth, &query))));
         }
         for &i in &visible {
-            list =
-                list.child(self.entry_row(i, &vault.rows[i], current == Some(i), wide, time, cx));
+            list = list.child(self.entry_row(
+                i,
+                &vault.rows[i],
+                current == Some(i),
+                (wide, extended),
+                time,
+                cx,
+            ));
         }
         let mut right = div()
             .v_flex()
             .h_full()
             .flex_1()
             .min_w_0()
-            .child(toolbar)
             .child(header)
             .child(list);
         if let Some(i) = current {
-            right = right.child(self.details(vault, i, cx));
+            right = right.child(if auth {
+                self.details(vault, i, cx)
+            } else {
+                self.inspector(
+                    vault,
+                    i,
+                    (f32::from(window.viewport_size().height) * 0.36).clamp(175., 310.),
+                    cx,
+                )
+            });
         }
         if auth && vault.skipped > 0 {
             right =
@@ -887,7 +1015,21 @@ impl Dashboard {
                     self.caption(format!("{} unsupported OTP entries hidden.", vault.skipped)),
                 ));
         }
-        div().h_flex().size_full().child(left).child(right)
+        div()
+            .v_flex()
+            .size_full()
+            .child(toolbar)
+            .child(div().h_flex().flex_1().min_h_0().child(left).child(right))
+            .child(
+                div()
+                    .h_flex()
+                    .justify_end()
+                    .px_3()
+                    .py_1()
+                    .border_t_1()
+                    .border_color(self.color(0xd3d8df))
+                    .child(self.caption(format!("{} entries", visible.len()))),
+            )
     }
 
     fn groups(&self, vault: &OpenVault, auth: bool, wide: bool, cx: &mut Context<Self>) -> Div {
@@ -920,7 +1062,8 @@ impl Dashboard {
                     .cursor_pointer()
                     .when(i == self.vault.folder, |d| d.bg(self.color(0xdce2ea)))
                     .hover(|d| d.bg(self.color(0xe9eaee)))
-                    .on_click(cx.listener(move |s, _, _, cx| {
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        s.set_panel(None, w, cx);
                         s.vault.folder = i;
                         s.vault.selected = None;
                         s.vault.last_used = Some(Instant::now());
@@ -928,14 +1071,16 @@ impl Dashboard {
                     }))
                     .child(
                         div()
-                            .ml(px(folder.depth.saturating_sub(1).min(5) as f32 * 12.))
+                            .ml(px(folder.depth.min(5) as f32 * 12.))
                             .child(Icon::new(IconName::FolderOpen).small()),
                     )
-                    .child(div().flex_1().truncate().text_sm().child(if i == 0 {
-                        "All entries".to_string()
-                    } else {
-                        folder.name.clone()
-                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .truncate()
+                            .text_sm()
+                            .child(folder.name.clone()),
+                    )
                     .child(self.caption(count.to_string())),
             );
         }
@@ -964,42 +1109,27 @@ impl Dashboard {
                     }),
             )
             .child(tree)
-            .child(self.sync_controls(cx))
-    }
-    fn toolbar(&self, auth: bool, cx: &mut Context<Self>) -> Div {
-        div()
-            .h_flex()
-            .items_center()
-            .flex_wrap()
-            .gap_3()
-            .p_3()
-            .when(!auth, |d| d.child(self.health_button(cx)))
-            .child(
-                button(
-                    "add-destination",
-                    if auth {
-                        "Add authenticator"
-                    } else {
-                        "Add entry"
-                    },
+            .when(!auth, |d| {
+                d.child(
+                    div()
+                        .id("recycle-bin")
+                        .h_flex()
+                        .gap_2()
+                        .items_center()
+                        .mx_2()
+                        .p_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .hover(|d| d.bg(self.color(0xdce2ea)))
+                        .child(workspace::catalog(gpui_kit::assets::IconName::Trash).small())
+                        .child(div().text_sm().child("Recycle Bin"))
+                        .on_click(cx.listener(|s, _, w, cx| s.set_panel(Some(Panel::Bin), w, cx))),
                 )
-                .primary()
-                .on_click(cx.listener(|s, _, w, cx| {
-                    s.reset_fields(w, cx);
-                    s.vault.editing = true;
-                    s.vault.adding_auth = s.screen == Screen::Authenticators;
-                    s.vault.last_used = Some(Instant::now());
-                    cx.notify();
-                })),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(145.))
-                    .child(Input::new(self.vault.search.as_ref().unwrap())),
-            )
+                .child(self.shortcuts(cx))
+            })
+            .when(self.in_cloud(), |d| d.child(self.sync_controls(cx)))
     }
-    fn vault_header(&self, auth: bool, wide: bool) -> Div {
+    fn vault_header(&self, auth: bool, wide: bool, extended: bool, cx: &mut Context<Self>) -> Div {
         div()
             .h_flex()
             .gap_3()
@@ -1010,14 +1140,22 @@ impl Dashboard {
             .bg(self.color(0xf9fafb))
             .border_y_1()
             .border_color(self.color(0xdce0e5))
-            .child(cell("Title"))
-            .when(wide || !auth, |d| d.child(cell("Username")))
+            .child(self.sort_column("Title", Sort::Title, cx))
+            .when(wide || !auth, |d| {
+                d.child(self.sort_column("Username", Sort::Username, cx))
+            })
             .when(auth, |d| {
                 d.child(div().w(px(115.)).child("Code"))
                     .child(div().w(px(66.)).child("Expires"))
                     .child(div().w(px(26.)))
             })
-            .when(!auth && wide, |d| d.child(cell("URL")))
+            .when(!auth && wide, |d| {
+                d.child(self.sort_column("URL", Sort::Url, cx))
+            })
+            .when(extended, |d| {
+                d.child(self.sort_column("Notes", Sort::Notes, cx))
+                    .child(self.sort_column("Modified", Sort::Modified, cx))
+            })
     }
 
     fn entry_row(
@@ -1025,7 +1163,7 @@ impl Dashboard {
         i: usize,
         row: &Row,
         active: bool,
-        wide: bool,
+        (wide, extended): (bool, bool),
         time: u64,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -1036,19 +1174,26 @@ impl Dashboard {
             .items_center()
             .gap_3()
             .px_4()
-            .py_2()
+            .py_1()
             .flex_shrink_0()
             .cursor_pointer()
             .text_sm()
             .border_b_1()
             .border_color(self.color(0xe9eaee))
             .hover(|d| d.bg(self.color(0xf1f3f6)))
-            .when(active, |d| d.bg(self.color(0xe8f0ff)))
+            .when(active, |d| {
+                d.bg(if self.dark {
+                    rgb(0x284b70)
+                } else {
+                    rgb(0xcde5ff)
+                })
+            })
             .on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {
                 if !auth && event.click_count() == 2 {
                     s.edit_login(i, w, cx);
                     return;
                 }
+                s.set_panel(None, w, cx);
                 s.vault.selected = Some(i);
                 s.vault.last_used = Some(Instant::now());
                 cx.notify();
@@ -1060,7 +1205,10 @@ impl Dashboard {
                     .flex_1()
                     .min_w_0()
                     .gap_2()
-                    .child(self.site_icon(row, 22.))
+                    .when(row.attached, |d| {
+                        d.child(workspace::catalog(gpui_kit::assets::IconName::Paperclip).small())
+                    })
+                    .child(self.site_icon(row, 20.))
                     .child(cell(&row.title).font_weight(FontWeight::MEDIUM)),
             );
         if wide || !auth {
@@ -1091,7 +1239,10 @@ impl Dashboard {
                         ),
                 );
         } else if wide {
-            line = line.child(cell(&row.url));
+            line = line.child(cell(&row.url)).when(extended, |d| {
+                d.child(cell(&row.notes))
+                    .child(cell(row.modified.get(..10).unwrap_or_default()))
+            });
         }
 
         line
@@ -1160,37 +1311,6 @@ impl Dashboard {
                 });
         }
         let mut actions = div().h_flex().gap_2().flex_wrap();
-        if self.screen == Screen::Passwords {
-            actions = actions.child(
-                button("edit-login", "Edit login")
-                    .on_click(cx.listener(move |s, _, w, cx| s.edit_login(i, w, cx))),
-            );
-            for (id, label, field, empty) in [
-                (
-                    "copy-user",
-                    "Copy username",
-                    CopyField::Username,
-                    row.user.is_empty(),
-                ),
-                (
-                    "copy-pass",
-                    "Copy password",
-                    CopyField::Password,
-                    entry.password().expose_secret().is_empty(),
-                ),
-            ] {
-                actions = actions.child(
-                    Button::new(id)
-                        .label(if self.copied(i, field) {
-                            "Copied"
-                        } else {
-                            label
-                        })
-                        .disabled(empty)
-                        .on_click(cx.listener(move |s, _, _, cx| s.copy_vault(i, field, cx))),
-                );
-            }
-        }
         if let Some(account) = &row.account {
             let time = now();
             actions = actions
@@ -1209,6 +1329,13 @@ impl Dashboard {
                 .child(self.countdown(account, time));
         }
         detail.child(actions)
+    }
+}
+fn empty_message(auth: bool, query: &str) -> &'static str {
+    match (auth, query.is_empty()) {
+        (_, false) => "No matching entries.",
+        (true, true) => "No authenticators in this group. Add a setup link to get started.",
+        _ => "No entries in this group.",
     }
 }
 fn filename(path: &std::path::Path) -> String {

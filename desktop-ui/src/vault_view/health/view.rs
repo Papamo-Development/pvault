@@ -407,7 +407,7 @@ impl Dashboard {
         }
         div().v_flex().gap_1().px_4().py_2().border_t_1().border_color(self.color(0xdce0e5))
             .when(r.history.error,|d|d.child(self.caption("Encrypted history unavailable. Automatic checks are paused.")))
-            .when(r.explain,|d|d.child(self.caption("pVault sends only the first five characters of each password hash to Have I Been Pwned. A match means the password appeared in a leak. It doesn’t identify the affected account. Reuse and weakness checks run locally. Passwords under 15 characters or with very little variation are flagged. Daily checks run only while unlocked.")))
+            .when(r.explain,|d|d.child(self.caption("pVault sends only the first five characters of each password hash to Have I Been Pwned. A match means the password appeared in a leak. It doesn’t identify the affected account. Reuse and weakness checks run locally. Passwords under 15 characters or easy to guess are flagged. Daily checks run only while unlocked.")))
             .child(bar)
     }
 }

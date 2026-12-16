@@ -282,3 +282,6 @@ fn matches_keepassxc_format410_upgrade() {
 
 #[path = "kdbx4/master_key.rs"]
 mod master_key;
+
+#[path = "kdbx4/records.rs"]
+mod records;

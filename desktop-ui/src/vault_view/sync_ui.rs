@@ -114,7 +114,8 @@ impl Dashboard {
         }
     }
     fn sync_cloud(&mut self, cx: &mut Context<Self>) {
-        if self.vault.busy || self.vault.editing || self.vault.syncing {
+        if self.vault.busy || self.vault.editing || self.vault.panel.is_some() || self.vault.syncing
+        {
             return;
         }
         let Some(cloud) = self
@@ -141,7 +142,7 @@ impl Dashboard {
                 }
                 s.vault.syncing = false;
                 s.vault.sync_due = Some(Instant::now() + INTERVAL);
-                if !s.vault.busy && !s.vault.editing {
+                if !s.vault.busy && !s.vault.editing && s.vault.panel.is_none() {
                     s.apply_sync(result);
                 }
                 cx.notify();

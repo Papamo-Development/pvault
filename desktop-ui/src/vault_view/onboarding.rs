@@ -2,7 +2,7 @@
 use super::*;
 use keepassxcr::zeroize::Zeroize;
 
-const ARCHIVE_FIELD: &str = "pVault.SMS.v1";
+use pvault_store::manage::ARCHIVE_FIELD;
 
 pub(super) fn remember(db: &Connection, path: &std::path::Path) -> rusqlite::Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS desktop_vault(id INTEGER PRIMARY KEY CHECK(id=1), path TEXT NOT NULL, defer_link INTEGER NOT NULL DEFAULT 0)")?;
@@ -171,7 +171,9 @@ impl Dashboard {
         });
         let deferred = link_deferred(&self.db, path);
         let remembered = deferred || remember(&self.db, path).is_ok();
+        let parked = std::mem::take(&mut self.vault.parked);
         self.lock_vault(cx);
+        self.vault.parked = parked;
         self.vault_inputs(w, cx);
         self.vault.opened = Some(vault);
         self.touch_vault();

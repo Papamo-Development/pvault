@@ -1,14 +1,11 @@
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use std::{
-    collections::{BTreeSet, HashMap},
-    io::Cursor,
-};
+use std::collections::{BTreeSet, HashMap};
 use tokio::sync::oneshot;
 mod cache;
 mod fetch;
 type Picture = Arc<gpui_kit::Image>;
-const MAX_BYTES: usize = 256 * 1024;
+use pvault_icons::MAX_BYTES;
 const MAX_ICONS: usize = 256;
 
 #[derive(Default)]
@@ -24,31 +21,10 @@ pub(super) struct Icons {
     checked: bool,
 }
 fn picture(data: &[u8]) -> Option<Picture> {
-    if data.len() > MAX_BYTES {
-        return None;
-    }
-    let format = image::guess_format(data).ok()?;
-    if !matches!(format, image::ImageFormat::Png | image::ImageFormat::Ico) {
-        return None;
-    }
-    let mut reader = image::ImageReader::with_format(Cursor::new(data), format);
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(512);
-    limits.max_image_height = Some(512);
-    limits.max_alloc = Some(8 * 1024 * 1024);
-    reader.limits(limits);
-    let decoded = reader.decode().ok()?;
-    if decoded.width().max(decoded.height()) > 512 {
-        return None;
-    }
-    let mut png = Cursor::new(Vec::new());
-    decoded
-        .thumbnail(64, 64)
-        .write_to(&mut png, image::ImageFormat::Png)
-        .ok()?;
+    let png = pvault_icons::thumbnail(data)?;
     Some(Arc::new(gpui_kit::Image::from_bytes(
         gpui_kit::ImageFormat::Png,
-        png.into_inner(),
+        png,
     )))
 }
 
@@ -171,24 +147,76 @@ impl OpenVault {
             .map_or_else(|| self.file.database.root().uuid(), |c| c.session.subject);
         Sha256::digest(id.as_bytes()).to_vec()
     }
-    fn icon_choice(&self, db: &Connection) -> Option<bool> {
-        db.execute_batch("CREATE TABLE IF NOT EXISTS desktop_icon_choice(scope BLOB PRIMARY KEY,enabled INTEGER NOT NULL)").ok()?;
+    fn icon_choice(&self, db: &Connection) -> rusqlite::Result<Option<bool>> {
+        use rusqlite::OptionalExtension;
+        db.execute_batch("CREATE TABLE IF NOT EXISTS desktop_icon_choice(scope BLOB PRIMARY KEY,enabled INTEGER NOT NULL)")?;
         db.query_row(
             "SELECT enabled FROM desktop_icon_choice WHERE scope=?1",
             [self.icon_scope()],
             |r| r.get(0),
         )
-        .ok()
+        .optional()
     }
-    fn remember_icons(&mut self, db: &Connection, allow: bool) {
-        let _ = db.execute(
-            "INSERT OR REPLACE INTO desktop_icon_choice(scope,enabled) VALUES(?1,?2)",
-            rusqlite::params![self.icon_scope(), allow],
-        );
-        self.icons.choice = Some(allow);
+    fn remember_icons(&mut self, db: &Connection, allow: bool) -> bool {
+        self.check_icons(db);
+        let saved = db
+            .execute(
+                "INSERT OR REPLACE INTO desktop_icon_choice(scope,enabled) VALUES(?1,?2)",
+                rusqlite::params![self.icon_scope(), allow],
+            )
+            .is_ok();
+        self.icons.set_enabled(saved && allow);
+        saved
+    }
+    fn check_icons(&mut self, db: &Connection) {
+        if !self.icons.checked {
+            self.icons.choice = self.icon_choice(db).unwrap_or(Some(false));
+            self.icons.checked = true;
+        }
+    }
+}
+impl Icons {
+    fn enabled(&self) -> bool {
+        self.checked && self.choice != Some(false)
+    }
+    fn set_enabled(&mut self, allow: bool) {
+        self.checked = true;
+        self.choice = Some(allow);
+        if !allow {
+            self.cancel = None;
+            self.generation = Arc::new(());
+            self.loaded.clear();
+            self.done = false;
+        }
     }
 }
 impl Dashboard {
+    fn set_site_icons(&mut self, allow: bool, cx: &mut Context<Self>) {
+        let Some(v) = self.vault.opened.as_mut() else {
+            return;
+        };
+        let saved = v.remember_icons(&self.db, allow);
+        if !saved {
+            self.notice =
+                "Couldn’t save the icon setting. Website icons are off until the vault reopens."
+                    .into();
+        }
+        self.touch_vault();
+        cx.notify();
+    }
+    pub(super) fn icon_setting(&self, v: &OpenVault, cx: &mut Context<Self>) -> Div {
+        use gpui_kit::component::checkbox::Checkbox;
+        let enabled = if v.icons.checked {
+            v.icons.enabled()
+        } else {
+            matches!(v.icon_choice(&self.db), Ok(None | Some(true)))
+        };
+        div().v_flex().gap_1().child(Checkbox::new("load-site-icons")
+            .label("Load website icons automatically")
+            .checked(enabled)
+            .on_click(cx.listener(|s, yes, _, cx| s.set_site_icons(*yes, cx))))
+            .child(self.caption("Applies to this vault on this device. Papamo receives website domains and your IP address."))
+    }
     pub(super) fn site_icon(&self, row: &Row, size: f32) -> Div {
         let tile = div()
             .size(px(size))
@@ -221,19 +249,33 @@ impl Dashboard {
     pub(super) fn icon_permission(&self, v: &OpenVault, cx: &mut Context<Self>) -> Div {
         let mut bar = div();
         if v.icons.checked && v.icons.choice.is_none() {
-            bar=bar.h_flex().flex_wrap().items_center().gap_2().px_4().py_2().bg(self.color(0xf9fafb))
-                .child(self.caption("Automatically load icons from saved websites? Sites will see your IP address.").flex_1().min_w(px(210.)));
+            let (background, edge, ink) = if self.dark {
+                (0x3b301d, 0x765829, 0xffdfa0)
+            } else {
+                (0xfff4d9, 0xeac67a, 0x654006)
+            };
+            bar = bar
+                .h_flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .px_4()
+                .py_2()
+                .bg(rgb(background))
+                .border_b_1()
+                .border_color(rgb(edge))
+                .text_color(rgb(ink))
+                .child(workspace::catalog(gpui_kit::assets::IconName::ShieldAlert).small())
+                .child(div().text_sm().flex_1().min_w(px(215.)).child(
+                    "Icons load through Papamo, which sees website domains and your IP address.",
+                ));
             for (id, label, allow) in [
                 ("no-icons", "Use initials", false),
-                ("yes-icons", "Allow", true),
+                ("yes-icons", "Dismiss", true),
             ] {
                 bar = bar.child(button(id, label).small().on_click(cx.listener(
                     move |s, _, _, cx| {
-                        if let Some(v) = s.vault.opened.as_mut() {
-                            v.remember_icons(&s.db, allow);
-                        }
-                        s.touch_vault();
-                        cx.notify();
+                        s.set_site_icons(allow, cx);
                     },
                 )));
             }
@@ -248,12 +290,11 @@ impl Dashboard {
             return;
         }
         if !v.icons.checked {
-            v.icons.checked = true;
-            v.icons.choice = v.icon_choice(&self.db);
+            v.check_icons(&self.db);
             cx.notify();
         }
         let icons = &mut v.icons;
-        if icons.choice != Some(true) || icons.done || icons.cancel.is_some() {
+        if !icons.enabled() || icons.done || icons.cancel.is_some() {
             return;
         }
         let hosts = icons.pending(&self.db);
@@ -301,7 +342,7 @@ fn download(
                     break;
                 };
                 tasks.spawn(async move {
-                    let picture = tokio::time::timeout(Duration::from_secs(5), fetch::get(&host))
+                    let picture = tokio::time::timeout(Duration::from_secs(7), fetch::get(&host))
                         .await
                         .ok()
                         .flatten();
@@ -313,7 +354,7 @@ fn download(
                 _=&mut cancel=>break,
                 next=tasks.join_next()=>match next {
                     None=>break,
-                    Some(Ok((host,image)))=>{icons.insert(host,image);},
+                    Some(Ok((host,Some(image))))=>{icons.insert(host,image);},
                     _=>{}
                 }
             }
@@ -352,6 +393,57 @@ mod tests {
         assert!(embedded_icon("<Icon/>").is_none());
     }
     #[test]
+    fn default_on_after_check_and_opt_out_cancels_pending_downloads() {
+        let mut state = Icons::default();
+        assert!(!state.enabled());
+        state.checked = true;
+        assert!(state.enabled());
+        let generation = state.generation.clone();
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        state.cancel = Some(tx);
+        state.set_enabled(false);
+        assert!(!state.enabled());
+        assert!(matches!(
+            rx.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        ));
+        state.set_enabled(true);
+        assert!(state.enabled());
+        state.finish(
+            &rusqlite::Connection::open_in_memory().unwrap(),
+            &generation,
+            Default::default(),
+        );
+        assert!(!state.done);
+    }
+    #[test]
+    fn icon_choice_survives_reopening_and_read_errors_fail_closed() {
+        use super::OpenVault;
+        use keepassxcr::{Credentials, Database, KdbxFile};
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("test.kdbx");
+        let key = Credentials::password(uuid::Uuid::new_v4().to_string());
+        pvault_store::save_new(KdbxFile::new(Database::new("Test".into())), &key, &path).unwrap();
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let open = || OpenVault::load(path.clone(), key.clone()).unwrap();
+        let mut v = open();
+        v.check_icons(&db);
+        assert!(v.icons.enabled());
+        assert!(v.remember_icons(&db, false));
+        let mut reopened = open();
+        reopened.check_icons(&db);
+        assert!(!reopened.icons.enabled());
+        assert!(reopened.remember_icons(&db, true));
+        assert_eq!(open().icon_choice(&db).unwrap(), Some(true));
+        db.execute_batch("DROP TABLE desktop_icon_choice; PRAGMA query_only=ON")
+            .unwrap();
+        let mut unavailable = open();
+        unavailable.check_icons(&db);
+        assert!(!unavailable.icons.enabled());
+        assert!(!unavailable.remember_icons(&db, true));
+        assert!(!unavailable.icons.enabled());
+    }
+    #[test]
     fn stale_results_are_ignored() {
         let mut state = Icons::default();
         state.finish(
@@ -362,7 +454,7 @@ mod tests {
         assert!(!state.done);
     }
     #[test]
-    #[ignore = "explicit live check using a public test domain"]
+    #[ignore = "requires the deployed Papamo icon proxy"]
     fn public_icon() {
         let (_tx, rx) = tokio::sync::oneshot::channel();
         let images = download(["github.com".to_owned()].into(), rx);

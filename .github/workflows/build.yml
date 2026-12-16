@@ -18,6 +18,12 @@ on:
 permissions:
   contents: read
 jobs:
+  website-icons:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable
+      - run: cargo +stable test --locked --manifest-path site-icons/Cargo.toml --features server
   plan:
     runs-on: ubuntu-24.04
     outputs:
