@@ -4,6 +4,14 @@ pSMS is the texts app; pVault is the umbrella product name. See [Naming: pSMS an
 
 Hosted Plus billing is linked from the Papamo web inbox account menu. Personal archive owners open Polar checkout or the customer portal through the hosted API. The desktop, CLI, and MCP self-hosted archives remain free and have no local billing command. To activate hosted billing, configure PSMS_POLAR_TOKEN, PSMS_POLAR_PRODUCT and PSMS_POLAR_WEBHOOK_SECRET on the hosted service, apply hosted/schema.sql, deploy the web and hosted changes, and enable the customer.state_changed webhook before opening Plus sign-ups in the plan editor. The webhook uses the standard whsec_ signing format.
 
+## pVault password manager
+
+The desktop app edits local KDBX databases and Papamo’s encrypted password vault. The desktop holds the unlocked keys. Entry editing, the generator, custom fields, attachments, groups, history, recycle bin, search, key files, local merging and password changes stay on the desktop. The CLI has the separate `pvault copy-authenticator` workflow. The hosted inbox, archive HTTP API and MCP do not receive decrypted password records or local file credentials. Adding those surfaces needs a client-side unlock and consent flow.
+
+Local saves keep the previous ciphertext in a sibling `.pvault.bak` file. Changing a local password replaces the rolling backup with the verified new ciphertext. Other copies remain under their original keys. New attachment imports accept up to 10 MiB each. Existing larger attachments remain readable. The hosted server stores the complete encrypted snapshot as PostgreSQL `bytea` with a 32 MiB envelope limit, including attachments and history. Exporting an attachment writes a plaintext file at a user-selected new path.
+
+Set `PVAULT_TEST_KEEPASSXC_CLI` to an independent KeePassXC CLI executable before running `cargo test --locked` to exercise interoperability. Covered formats are KDBX 3.1, 4.0 and 4.1. Future minor versions, all upstream UI and integration workflows, and lossless handling of every third-party extension remain unverified. Do not advertise full compatibility.
+
 ## Start and verify
 
 1. Put the matching `psms` and `psms-desktop` executables in one directory. Run `psms init`. On Windows, find **pSMS** in the notification area, including its overflow menu.
@@ -284,3 +292,60 @@ These internal names say psms or pSMS and stay that way whatever the product is 
 Renaming any of the bundle, install or Shortcut names needs a migration: ship both names for a few releases, move the old entry on first launch, then drop it.
 
 The GitHub repository is `Papamo-Development/pvault`. Installed apps still ask for `keenplify/psms` and `Papamo-Development/psms`, which GitHub redirects as long as no new repository takes either name.
+
+
+## Shared recovery prototype
+
+The pVault CLI and hosted API support uploading and restoring an encrypted copy of a personal password vault with a user-held 24-word kit. The web inbox, pSMS Android app and pAutofill clients can use a derived SMS key. The pVault CLI currently owns the password backup and restore UI. Desktop, browser and MCP password backup interfaces have yet to ship.
+
+The iPhone Actions shortcut uses its existing SMS key. The prototype records a phone’s reported capabilities on upload and check-in. Unknown devices and old Android versions do not report shared-kit support. First phone pairing locks a new hosted archive to its selected key format. Existing hosted accounts retain the original format. Neither phone pairing nor the archive erase command is a migration.
+
+For existing hosted accounts, use the [shared-kit migration guide](docs/shared-kit-migration.md). The kit owner converts an encrypted export locally. After cutover, the SMS API and authenticator receiver require a writer credential derived from the new kit. Re-pair Android and reconnect pAutofill with that kit.
+
+## Native password and authenticator tabs
+
+Use Papamo account signs in through the browser. Enter the same 24 recovery words used for pSMS to open Passwords, Authenticators and Messages together. No local KDBX file or second vault password is required. Deploy the updated Papamo login callback and hosted password vault service together. Managed sign-in needs the version 2 encrypted callback with account-bound grants for both services.
+
+Managed passwords and attached OTP fields use an encrypted KDBX snapshot. The 32 MiB transfer limit applies to a single encrypted snapshot across plans. Standalone authenticators use the encrypted pAutofill collection. Messages use the pSMS archive. The desktop refreshes while unlocked and offers Sync now. Concurrent changes can require a refresh before retrying a save. Local files and device-only authenticators are never uploaded automatically.
+
+Open existing vault and Create vault still use a local password. Adding a password or authenticator saves to the open local KDBX file. Save linked copy stores a derived archive key in the protected pVault.SMS.v1 field. Anyone able to unlock that copy can access the corresponding archive. Session-only recovery and skipping the link remain available.
+
+Lock clears the foreground session and leaves the background SMS service and existing Keychain configuration in place. The CLI can import setup links. Live codes and interactive browsing use the unlocked desktop session, which the archive API, MCP and web inbox do not share.
+
+## Desktop password health
+
+In Passwords, open Password health for local reuse and weakness checks. Weak means fewer than 15 characters or fewer than five distinct characters in the first 64. Check for breaches sends five hexadecimal SHA-1 prefix characters per distinct range to Have I Been Pwned over HTTPS with padding. The service can see the requesting IP, prefixes and timing. No account metadata, full hashes, SMS fields or authenticator secrets are part of a lookup. A match is evidence of password exposure only.
+
+Local and Free vaults can check manually. Managed Plus currently uses the server-reported 5,000-authenticator allowance to identify eligibility. Daily scanning is opt-in per device and runs on the next unlocked tick after 24 hours. The Passwords toolbar flags newly matched entries compared with the previous successful scan. Checks stop on lock, vault replacement or disabling daily checks. The last 30 summaries, previous matched entry IDs and preference are encrypted in the local database under an account-specific key. History stays on the device. The archive API, CLI, MCP, web inbox and pAutofill lack an unlocked desktop password session. Adding checks there would require separate local access to password entries and consent.
+
+## Desktop site icons
+
+Password entries accept an optional website or domain in the KDBX URL field. The desktop uses embedded KDBX icons first. Website icons load by default. Choose Use initials in the notice or turn off Load website icons automatically in Vault settings. Existing opt-outs are honored per local vault or Papamo account on this device. Disabling cancels pending loads and hides downloaded icons. When enabled, the client posts only the hostname to https://icons.papamo.dev/v1/icon. Papamo can see the hostname and client IP. The proxy fetches /favicon.ico over HTTPS and caches sanitized images in memory for up to 30 days. Sites see the proxy IP. Credentials, saved paths, queries, cookies and referrers are excluded. If the service is unavailable the app uses initials without a direct fallback. See site-icons/README.md for installation and privacy limits. The local SQLite cache stores encrypted PNGs for 30 days and missing results for one day. Hostnames are indexed with a keyed hash. Local saves re-encrypt cached icons under the rotated file key without extending their expiration. Locking or replacing the vault cancels outstanding requests. Only public IPv4 destinations and bounded PNG or ICO responses are supported. Missing icons use entry initials. The separate archive API, MCP and web inbox do not receive vault domains or icons. The CLI has no graphical icon surface.
+
+
+## Editing logins
+
+Click a Password Health result, double-click a Passwords row or choose Edit login. The editor keeps the current password when the replacement field is empty. Updates preserve the entry UUID and other fields, and use KDBX history limits. Local edits save to the same file. pVault checks the ciphertext revision, verifies a staged encrypted file, locks the destination and checks for conflicts before atomic replacement. Reopen if another writer changed the vault. The CLI keeps its explicit new-file output contract. Papamo saves check the server revision before updating. This editor runs in the unlocked desktop session. The CLI import path and archive-only surfaces have no interactive password editor.
+
+## Web vault parity
+
+The active web client lives in the Papamo site's shared-recovery branch at
+`/sms/inbox`. Its worker uses the same KDBX codec, save-version rules, database
+operations, search and password scoring as the desktop app. To rebuild the
+browser module, install the wasm32-unknown-unknown target for nightly-2026-11-26
+and wasm-bindgen-cli 0.2.130. Run `web/vault/build.sh` with the absolute path
+to the site's `public/psms-inbox/wasm` directory. Keep the generated JS and
+Wasm together. In the site checkout run `npm run build`, `node tools/vault-route.mjs`
+and, with Playwright and Chrome available, `node tools/vault-browser.mjs`.
+The browser test intercepts network calls. It does not verify a live deployment.
+The synthetic browser envelope in `tests/fixtures/web` is opened independently
+by the desktop recovery test.
+
+Browser file permissions determine whether a local edit can replace its
+original file. A browser without writable handles downloads encrypted copies.
+A changed original is preserved. Use a separate tab for each open database.
+Hardware challenge-response and desktop OS integrations require the native
+client. Team inbox permissions never unlock a personal password vault. A
+remembered SMS key only restores messages. Health history is encrypted per
+browser and daily checks require an unlocked, visible page. The website's
+hosting limits still need a staging check for large encrypted requests.

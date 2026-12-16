@@ -1,0 +1,20 @@
+[package]
+name = "pvault-store"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+pvault-operations = { path = "operations" }
+pvault-wire = { path = "wire" }
+keepassxcr = { path = "../vendor/keepassxcr", default-features = false }
+tempfile = "3"
+ring = "0.17"
+base64 = "0.23.1"
+getrandom = "0.4.3"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+uuid = { version = "1.29.3", features = ["serde", "v4"] }
+bip39 = "3.0.0"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+webpki-roots = "1"

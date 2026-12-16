@@ -1,0 +1,21 @@
+[package]
+name = "pvault-icons"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+
+[[bin]]
+name = "pvault-icons"
+required-features = ["server"]
+
+[features]
+server = ["dep:axum", "dep:hashlink", "dep:sha2", "dep:tokio"]
+
+[dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png", "ico"] }
+url = "2"
+axum = { version = "0.8", optional = true }
+hashlink = { version = "0.12", optional = true }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+sha2 = { version = "0.10", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"], optional = true }

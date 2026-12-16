@@ -108,7 +108,11 @@ pub fn key_from_file(path: &std::path::Path) -> Result<String, Box<dyn std::erro
 }
 
 pub fn key_from_kit(pdf: &[u8]) -> Result<String, &'static str> {
-    let mut words: [Option<String>; 12] = Default::default();
+    crate::recovery::key_from_backup(&words_from_kit(pdf)?)
+}
+
+pub fn words_from_kit(pdf: &[u8]) -> Result<String, &'static str> {
+    let mut words: [Option<String>; 24] = Default::default();
     let mut texts = Vec::new();
     for content in contents(pdf) {
         texts.extend(drawn_text(&content));
@@ -116,7 +120,7 @@ pub fn key_from_kit(pdf: &[u8]) -> Result<String, &'static str> {
     let number = |s: &str| {
         s.parse::<usize>()
             .ok()
-            .filter(|n| (1..=12).contains(n) && s.len() == 2)
+            .filter(|n| (1..=24).contains(n) && s.len() == 2)
     };
     for (i, text) in texts.iter().enumerate() {
         let mut parts = text.split_whitespace();
@@ -135,9 +139,17 @@ pub fn key_from_kit(pdf: &[u8]) -> Result<String, &'static str> {
             _ => {}
         }
     }
-    if words.iter().all(Option::is_some) {
+    phrase_or_key(words, &texts)
+}
+fn phrase_or_key(words: [Option<String>; 24], texts: &[String]) -> Result<String, &'static str> {
+    let count = if words[12..].iter().any(Option::is_some) {
+        24
+    } else {
+        12
+    };
+    if words[..count].iter().all(Option::is_some) {
         let phrase = words.into_iter().flatten().collect::<Vec<_>>().join(" ");
-        return crate::recovery::key_from_backup(&phrase);
+        return Ok(phrase);
     }
     texts
         .iter()

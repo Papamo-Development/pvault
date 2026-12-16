@@ -29,7 +29,7 @@ def call(path, data=None, token=None, method=None):
 def sql(query):
     return subprocess.check_output(["runuser","-u","psms_hosted","--","psql","-XqAt","-v","ON_ERROR_STOP=1","-d",db_name],input=query,text=True).strip()
 
-key=Path("/etc/psms/hosted-db/identity-key").read_text().strip()
+key=Path(os.environ.get("PSMS_HOSTED_IDENTITY_KEY", "/etc/psms/hosted-db/identity-key")).read_text().strip()
 users=[]
 try:
     for _ in range(2):

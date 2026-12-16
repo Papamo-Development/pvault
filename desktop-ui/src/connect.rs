@@ -5,6 +5,14 @@ use std::{io::Write, process::Stdio};
 #[path = "../../src/hostname_label.rs"]
 mod hostname_label;
 use hostname_label::suggested_name;
+fn discard_sign_in(result: Result<hosted_login::Account, &'static str>, cx: &mut App) {
+    if let Ok(account) = result {
+        cx.background_executor()
+            .spawn(async move { account.sign_out() })
+            .detach();
+    }
+}
+
 pub struct Form {
     pub name: Entity<InputState>,
     pub zone: Entity<InputState>,
@@ -298,8 +306,95 @@ impl Dashboard {
         }
         choices
     }
+    pub(crate) fn login_pending(&self) -> bool {
+        self.form.signing_in && !self.has_open_vault()
+    }
+    pub(crate) fn papamo_account(&self) -> Option<&hosted_login::Account> {
+        self.form.account.as_ref()
+    }
+    pub(crate) fn signed_in(&self) -> bool {
+        self.form.account.is_some()
+    }
+
+    pub(crate) fn end_desktop_login(&mut self, cx: &mut Context<Self>) {
+        self.form.signing_in = false;
+        if let Some(account) = self.form.account.take() {
+            cx.background_executor()
+                .spawn(async move { account.sign_out() })
+                .detach();
+        }
+    }
+
+    pub(crate) fn papamo_choice(&self, cx: &mut Context<Self>) -> Div {
+        let row = div()
+            .h_flex()
+            .items_center()
+            .justify_center()
+            .flex_wrap()
+            .gap_2();
+        if let Some(account) = &self.form.account {
+            return row
+                .child(
+                    self.caption(format!("Signed in as {}", account.username))
+                        .truncate(),
+                )
+                .child(
+                    Button::new("leave-account")
+                        .ghost()
+                        .label("Sign out")
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            s.key.update(cx, |i, cx| i.set_value("", w, cx));
+                            s.cancel_login(cx);
+                            s.notice.clear();
+                            cx.notify();
+                        })),
+                );
+        }
+        if self.form.signing_in {
+            return row
+                .child(self.caption("Finish signing in in your browser."))
+                .child(
+                    Button::new("cancel-login")
+                        .ghost()
+                        .label("Cancel")
+                        .on_click(cx.listener(|s, _, _, cx| s.cancel_login(cx))),
+                );
+        }
+        row.child(
+            Button::new("welcome-account")
+                .icon(IconName::Globe)
+                .label("Use Papamo account")
+                .primary()
+                .on_click(cx.listener(|s, _, w, cx| s.sign_in(w, cx))),
+        )
+    }
+
+    fn finish_sign_in(
+        &mut self,
+        account: hosted_login::Account,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.has_open_vault() && account.sync.is_none() {
+            discard_sign_in(Ok(account), cx);
+            self.notice =
+                "Papamo sync requires the updated sign-in service. Please try again later.".into();
+            return;
+        }
+        self.form.account = Some(account);
+        self.form.manual_open = false;
+        if !self.has_open_vault() {
+            self.key.update(cx, |i, cx| {
+                i.set_value("", window, cx);
+                i.focus(window, cx);
+            });
+        } else if !self.form.busy {
+            self.screen = Screen::Setup;
+            self.save_step(1, window, cx);
+        }
+    }
     fn sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (attempt, url) = match hosted_login::Attempt::start() {
+        let (attempt, url) = match hosted_login::Attempt::start(!self.has_open_vault()) {
             Ok(v) => v,
             Err(e) => {
                 self.notice = e.into();
@@ -307,6 +402,7 @@ impl Dashboard {
                 return;
             }
         };
+        let epoch = self.vault_epoch();
         self.form.signing_in = true;
         self.notice.clear();
         cx.open_url(&url);
@@ -317,15 +413,14 @@ impl Dashboard {
                 .spawn(async move { attempt.wait() })
                 .await;
             let _ = this.update_in(cx, |s, window, cx| {
+                if s.vault_epoch() != epoch {
+                    discard_sign_in(result, cx);
+                    return;
+                }
                 s.form.signing_in = false;
                 match result {
                     Ok(account) => {
-                        s.form.account = Some(account);
-                        s.form.manual_open = false;
-                        if !s.form.busy {
-                            s.screen = Screen::Setup;
-                            s.save_step(1, window, cx);
-                        }
+                        s.finish_sign_in(account, window, cx);
                         cx.activate(true);
                         window.activate_window();
                     }
@@ -391,6 +486,7 @@ impl Dashboard {
             return;
         };
         let token = account.token.clone();
+        let epoch = self.vault_epoch();
         self.form.busy = true;
         self.notice = "Checking your papamo.dev inbox…".into();
         cx.notify();
@@ -405,6 +501,7 @@ impl Dashboard {
                 .await;
             let _ = this.update(cx, |s, cx| {
                 s.form.busy = false;
+                if s.vault_epoch()!=epoch{return;}
                 match result {
                     Ok((phone, computer)) => {
                         if !phone {
@@ -414,9 +511,9 @@ impl Dashboard {
                         s.pending_hosted = Some(computer);
                         s.unlock_box = true;
                         s.notice = if phone {
-                            "Your phone already sends to papamo.dev, so no new shortcut is needed. Enter your 12 recovery words or open your recovery kit to read your inbox here."
+                            "Your phone already sends to papamo.dev, so no new shortcut is needed. Enter your recovery words or open your recovery kit to read your inbox here."
                         } else {
-                            "Connect your iPhone in the browser tab that opened. Then enter your 12 recovery words or open your recovery kit here to read your inbox."
+                            "Connect your iPhone in the browser tab that opened. Then enter your recovery words or open your recovery kit here to read your inbox."
                         }
                         .into();
                     }

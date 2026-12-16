@@ -1,26 +1,40 @@
-use bip39::{Language, Mnemonic};
+pub(crate) use bip39::Mnemonic;
 use pdf_writer::{Content, Finish, Name, Pdf, Rect, Ref, Str};
 
+pub use pvault_store::backup::mnemonic_from_words;
+
+/// A 24-word kit shares a root with pVault. Phones receive only this SMS key.
 pub fn key_from_backup(value: &str) -> Result<String, &'static str> {
     let value = value.trim_end_matches(['\r', '\n']);
-    if value.len() == 32 && value.is_ascii() {
+    if aes_key_bytes(value).is_some() {
         return Ok(value.to_owned());
     }
-    // Anything but letters separates words, so the numbered list copied from a kit
-    // ("01view02rocket…") reads as well as words typed with spaces.
-    let phrase = value
-        .split(|c: char| !c.is_ascii_alphabetic())
-        .filter(|word| !word.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_ascii_lowercase();
-    let mnemonic = Mnemonic::parse_in(Language::English, phrase)
-        .map_err(|_| "Enter the 12 recovery words in order or the original 32-character key.")?;
-    let entropy = mnemonic.to_entropy();
-    if entropy.len() != 16 {
-        return Err("This archive uses a 12-word recovery phrase.");
+    let entropy = mnemonic_from_words(value)?.to_entropy();
+    let bytes = match entropy.len() {
+        16 => entropy,
+        32 => {
+            let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &entropy);
+            ring::hmac::sign(&key, b"pSMS archive encryption v2")
+                .as_ref()
+                .to_vec()
+        }
+        _ => return Err("Use a 12-word legacy kit or a 24-word recovery kit."),
+    };
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+pub fn aes_key_bytes(value: &str) -> Option<[u8; 32]> {
+    if value.is_ascii() && value.len() == 32 {
+        return value.as_bytes().try_into().ok();
     }
-    Ok(entropy.iter().map(|b| format!("{b:02x}")).collect())
+    if value.len() != 64 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut key = [0; 32];
+    for (i, b) in key.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&value[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(key)
 }
 
 fn text(c: &mut Content, x: f32, y: f32, size: f32, value: &str) {
@@ -31,7 +45,7 @@ fn text(c: &mut Content, x: f32, y: f32, size: f32, value: &str) {
         .end_text();
 }
 
-pub fn printable(entropy: &[u8; 16], authority: &str, username: Option<&str>) -> Vec<u8> {
+pub fn printable(entropy: &[u8], authority: &str, username: Option<&str>) -> Vec<u8> {
     let mut pdf = Pdf::new();
     pdf.catalog(Ref::new(1)).pages(Ref::new(2));
     pdf.pages(Ref::new(2)).kids([Ref::new(3)]).count(1);
@@ -81,7 +95,7 @@ pub fn printable(entropy: &[u8; 16], authority: &str, username: Option<&str>) ->
         text(
             &mut c,
             64. + (i % 3) as f32 * 162.,
-            461. - (i / 3) as f32 * 46.,
+            480. - (i / 3) as f32 * if entropy.len() == 32 { 27. } else { 46. },
             15.,
             &format!("{:02}    {word}", i + 1),
         );
@@ -92,14 +106,18 @@ pub fn printable(entropy: &[u8; 16], authority: &str, username: Option<&str>) ->
         45.,
         196.,
         12.,
-        "Open your pVault archive and enter the 12 words in the order shown.",
+        "Open your pVault archive and enter the words in the order shown.",
     );
     text(
         &mut c,
         45.,
         171.,
         12.,
-        "Keep this sheet private. Anyone with it and your ciphertext can read your SMS.",
+        if entropy.len() == 32 {
+            "These words unlock your encrypted SMS and password vault backups."
+        } else {
+            "Keep this sheet private. Anyone with it and your ciphertext can read your SMS."
+        },
     );
     text(
         &mut c,

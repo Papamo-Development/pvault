@@ -1,0 +1,7 @@
+# KeePassXC format tests
+
+Fixtures from [KeePassXC tests/data](https://github.com/keepassxreboot/keepassxc/tree/ba978178bff93bec369849239b098b264c97b870/tests/data) for TestKeePass2Format, TestKdbx3 and TestKdbx4 at the same revision. See COPYING and the GPL texts here. All records and credentials are upstream test data.
+
+Run `cargo test --locked --test kdbx4` from the repository root. Set `PVAULT_TEST_KEEPASSXC_CLI` to the path of an independent keepassxc-cli binary to enable additional db-info and attachment-export checks. Hardware-only cases can use the optional slot described in the master-key test. The shared matrix uses simulated challenge responses.
+
+The Rust tests group related assertions. The 38 upstream key-change rows run under KDBX 3.1 AES, KDBX 4 AES and KDBX 4 Argon2d. Two source rows repeat earlier transitions. The second key file uses the second fixture bytes, fixing the upstream buffer alias so changing the file is actually exercised. XML tests compare the decoded model with an independent parse of the original fixture, including raw metadata, custom icons, times, history, attachments and deleted objects. Invalid UTF-16 units are discarded at conversion since Rust strings cannot contain lone surrogates. Custom data is checked as KDBX records, including byte sizes and cloning. Qt-only object ownership, automatic change notifications and shared memory identity have no equivalent in the Rust model.

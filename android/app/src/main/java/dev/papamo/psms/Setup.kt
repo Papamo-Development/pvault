@@ -46,7 +46,7 @@ data class Setup(val endpoint: String, val token: String, val key: String) {
             val setup = Setup(o.getString("endpoint").trim(), o.getString("token").trim(), o.getString("key"))
             val secure = setup.endpoint.startsWith("https://") || (allowHttp && setup.endpoint.startsWith("http://"))
             if (secure && setup.endpoint.endsWith("/messages") && setup.token.isNotEmpty() &&
-                setup.key.toByteArray().size == 32
+                Seal.validKey(setup.key)
             ) setup else null
         } catch (_: Exception) {
             null

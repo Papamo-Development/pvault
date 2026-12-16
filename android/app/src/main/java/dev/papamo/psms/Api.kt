@@ -25,6 +25,12 @@ object Api {
                 setRequestProperty("Authorization", "Bearer ${setup.token}")
                 // Lets the inbox list this phone as an Android phone.
                 setRequestProperty("User-Agent", "pSMS-Android")
+                setRequestProperty("X-pSMS-Recovery-Version", "2")
+                if (setup.key.length == 64) {
+                    val digest = java.security.MessageDigest.getInstance("SHA-256")
+                    digest.update("pVault/sms-writer/v2:".toByteArray())
+                    setRequestProperty("X-pVault-Writer", digest.digest(setup.key.toByteArray()).joinToString("") { "%02x".format(it) })
+                }
                 if (method == "POST") {
                     setRequestProperty("Content-Type", "application/json")
                     doOutput = true

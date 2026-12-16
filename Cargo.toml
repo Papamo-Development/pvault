@@ -2,6 +2,7 @@
 name = "papamo-sms"
 version = "0.1.38"
 edition = "2024"
+default-run = "psms"
 license = "AGPL-3.0-only"
 
 [[bin]]
@@ -9,6 +10,8 @@ name = "psms"
 path = "src/main.rs"
 
 [dependencies]
+pvault-store = { path = "vault-store" }
+percent-encoding = "2"
 futures-util = "0.3"
 ring = "0.17"
 semver = "1"
@@ -42,6 +45,7 @@ hostname = "0.3"
 dialoguer = "0.12"
 bip39 = "3.0.0"
 pdf-writer = "0.15.0"
+keepassxcr = { path = "vendor/keepassxcr", default-features = false }
 
 [target."cfg(unix)".dependencies]
 libc = "0.2"
@@ -52,3 +56,9 @@ windows-sys = { version = "0.61.2", features = ["Win32_UI_Shell", "Win32_System_
 
 [target."cfg(windows)".build-dependencies]
 winresource = "0.1.34"
+
+[dev-dependencies]
+roxmltree = "0.21"
+keepass = "0.18.9"
+# Upstream exercises a mock challenge-response key. Normal builds use the hardware backend.
+keepassxcr = { path = "vendor/keepassxcr", default-features = false, features = ["software-yubikey", "compat-fixtures"] }

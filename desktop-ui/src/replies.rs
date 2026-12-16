@@ -85,7 +85,7 @@ pub fn contact_id(sender: &str, key: &str) -> String {
 }
 
 fn seal(key: &str, to: &str, text: &str) -> Option<String> {
-    let cipher = Aes256Gcm::new_from_slice(key.as_bytes()).ok()?;
+    let cipher = Aes256Gcm::new_from_slice(&crate::recovery::aes_key_bytes(key)?).ok()?;
     let mut nonce = [0u8; 12];
     getrandom::fill(&mut nonce).ok()?;
     let clear = json!({"sender": to, "body": text, "direction": "out"}).to_string();

@@ -8,3 +8,9 @@ pre-commit:
       run: cargo fmt --manifest-path desktop-ui/Cargo.toml -- --check
     - name: Desktop Clippy
       run: cargo clippy --manifest-path desktop-ui/Cargo.toml --locked --all-targets -- -D warnings
+    - name: Icon proxy rustfmt
+      run: cargo fmt --manifest-path site-icons/Cargo.toml -- --check
+    - name: Icon proxy Clippy
+      run: cargo clippy --manifest-path site-icons/Cargo.toml --locked --features server --all-targets -- -D warnings
+    - name: CodeInt
+      run: npx --yes codeint@0.13.3 check --format text

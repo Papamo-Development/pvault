@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+if [ "${RENEWED_LINEAGE:-}" = /etc/letsencrypt/live/icons.papamo.dev ]; then
+    nginx -t && systemctl reload nginx
+fi

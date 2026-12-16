@@ -5,9 +5,14 @@ edition = "2024"
 license = "AGPL-3.0-only"
 
 [dependencies]
+pvault-icons = { path = "../site-icons" }
+keepassxcr = { path = "../vendor/keepassxcr", default-features = false }
+percent-encoding = "2"
+pvault-store = { path = "../vault-store" }
 plist = "1.10.4"
 getrandom = "0.4.3"
 ring = "0.17"
+pvault-search = { path = "../vault-store/search" }
 axum = "0.8.9"
 tokio = { version = "1", features = ["net", "rt", "time", "sync"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
@@ -22,7 +27,8 @@ serde_json = "1.0.154"
 hostname = "0.3"
 bip39 = "3.0.0"
 flate2 = "1.1.11"
-image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "ico"] }
+roxmltree = "0.21"
 pdf-writer = "0.15.0"
 
 [target."cfg(target_os = \"macos\")".dependencies]
@@ -35,3 +41,6 @@ core-foundation = "0.10"
 
 [target."cfg(windows)".build-dependencies]
 winresource = "0.1.34"
+
+[dev-dependencies]
+tempfile = "3"

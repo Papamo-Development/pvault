@@ -20,7 +20,44 @@ pub struct Attempt {
     state: String,
 }
 
+#[derive(Clone)]
+pub struct SyncGrant {
+    pub subject: uuid::Uuid,
+    pub authenticator: keepassxcr::zeroize::Zeroizing<String>,
+}
+
+fn parse_grant(data: &[u8]) -> Result<(String, Option<SyncGrant>), &'static str> {
+    const INVALID: &str = "Invalid Papamo sign-in response.";
+    let valid = |s: &&str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    if let Ok(s) = std::str::from_utf8(data)
+        && valid(&s)
+    {
+        return Ok((s.into(), None));
+    }
+    let grant: serde_json::Value = serde_json::from_slice(data).map_err(|_| INVALID)?;
+    if grant["version"] != 2 {
+        return Err(INVALID);
+    }
+    let credential = |name: &str| {
+        grant[name]
+            .as_str()
+            .filter(valid)
+            .map(str::to_owned)
+            .ok_or(INVALID)
+    };
+    let subject =
+        uuid::Uuid::parse_str(grant["subject"].as_str().ok_or(INVALID)?).map_err(|_| INVALID)?;
+    Ok((
+        credential("token")?,
+        Some(SyncGrant {
+            subject,
+            authenticator: keepassxcr::zeroize::Zeroizing::new(credential("authenticator")?),
+        }),
+    ))
+}
+
 pub struct Account {
+    pub sync: Option<SyncGrant>,
     pub token: String,
     pub username: String,
     pub used: u64,
@@ -30,7 +67,7 @@ pub struct Account {
 }
 
 impl Attempt {
-    pub fn start() -> Result<(Self, String), &'static str> {
+    pub fn start(sync: bool) -> Result<(Self, String), &'static str> {
         let socket =
             TcpListener::bind(("127.0.0.1", 0)).map_err(|_| "Cannot open a local sign-in port.")?;
         socket
@@ -48,8 +85,9 @@ impl Attempt {
             .map_err(|_| "Cannot create sign-in key.")?;
         let state = uuid::Uuid::new_v4().simple().to_string();
         let url = format!(
-            "https://www.papamo.dev/login#desktop={port}&state={state}&key={}",
-            B64.encode(public.as_ref())
+            "https://www.papamo.dev/login#desktop={port}&state={state}&key={}&sync={}",
+            B64.encode(public.as_ref()),
+            if sync { 2 } else { 1 }
         );
         Ok((
             Self {
@@ -89,20 +127,20 @@ impl Attempt {
                     let sent = valid
                         && params
                             .get("envelope")
-                            .filter(|v| v.len() < 512)
+                            .filter(|v| v.len() < 1024)
                             .and_then(|v| B64.decode(v).ok())
-                            .filter(|v| v.len() == 157)
+                            .filter(|v| (157..=700).contains(&v.len()))
                             .is_some_and(|msg| tx.try_send(msg).is_ok());
                     async move {
                         let (status, text) = if sent {
                             (
                                 StatusCode::OK,
-                                "Return to pSMS to continue. You can close this tab.",
+                                "Return to pVault to continue. You can close this tab.",
                             )
                         } else {
                             (
                                 StatusCode::BAD_REQUEST,
-                                "Invalid sign-in request. Start again in pSMS.",
+                                "Invalid sign-in request. Start again in pVault.",
                             )
                         };
                         (
@@ -145,15 +183,18 @@ impl Attempt {
                 },
             )
             .map_err(|_| "Could not verify the sign-in response.")?;
+        Self::verify_account(account_url, &token).await
+    }
+    async fn verify_account(account_url: &str, token: &[u8]) -> Result<Account, &'static str> {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(12))
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| "Cannot connect to Papamo.")?;
-        let bearer = std::str::from_utf8(&token).map_err(|_| "Invalid account credential.")?;
+        let (bearer, sync) = parse_grant(token)?;
         let response = client
             .get(account_url)
-            .bearer_auth(bearer)
+            .bearer_auth(&bearer)
             .send()
             .await
             .and_then(|r| r.error_for_status())
@@ -170,7 +211,8 @@ impl Attempt {
             used: me["used"].as_u64().ok_or("Missing archive usage.")?,
             limit: me["limit"].as_u64(),
             plus: me["admin"] == true || me["plan"]["id"].as_str().is_some_and(|p| p != "free"),
-            token: bearer.into(),
+            token: bearer,
+            sync,
         })
     }
 }
@@ -186,6 +228,13 @@ impl Account {
                     .redirect(reqwest::redirect::Policy::none())
                     .build()
                 {
+                    if let Some(grant) = self.sync {
+                        let _ = client
+                            .delete("https://autofill.papamo.dev/v1/account/session")
+                            .bearer_auth(grant.authenticator.as_str())
+                            .send()
+                            .await;
+                    }
                     let _ = client
                         .delete("https://na.sms.papamo.dev/free/v1/auth/session")
                         .bearer_auth(self.token)
@@ -296,7 +345,7 @@ mod tests {
     #[test]
     fn callback_ignores_wrong_state_and_verifies_the_hosted_session() {
         runtime().unwrap().block_on(async {
-            let (attempt, login) = Attempt::start().unwrap();
+            let (attempt, login) = Attempt::start(true).unwrap();
             let url = url::Url::parse(&login).unwrap();
             let launch: HashMap<_, _> =
                 url::form_urlencoded::parse(url.fragment().unwrap().as_bytes()).collect();
@@ -316,6 +365,8 @@ mod tests {
             )
             .unwrap();
             let token = "d".repeat(64);
+            let subject=uuid::Uuid::new_v4();
+            let grant=serde_json::json!({"version":2,"subject":subject.to_string(),"token":token,"authenticator":"e".repeat(64)}).to_string();
             let iv = [3; 12];
             envelope.extend(iv);
             envelope.extend(
@@ -323,7 +374,7 @@ mod tests {
                     .encrypt(
                         (&iv).into(),
                         Payload {
-                            msg: token.as_bytes(),
+                            msg: grant.as_bytes(),
                             aad: state.as_bytes(),
                         },
                     )
@@ -338,7 +389,7 @@ mod tests {
                     Router::new().route(
                         "/me",
                         get(move |headers: HeaderMap| async move {
-                            assert_eq!(headers["authorization"], format!("Bearer {token}"));
+                            assert!(headers["authorization"]==format!("Bearer {token}"));
                             axum::Json(
                                 serde_json::json!({"username":"tester","used":17,"limit":100}),
                             )
@@ -360,6 +411,7 @@ mod tests {
                 assert_eq!(res.status().as_u16(), status);
             }
             let account = returned.await.unwrap().unwrap();
+            assert!(account.sync.is_some_and(|g|g.subject==subject && *g.authenticator=="e".repeat(64)));
             assert_eq!(account.username, "tester");
             assert_eq!(account.used, 17);
             assert_eq!(account.limit, Some(100));

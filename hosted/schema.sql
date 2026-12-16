@@ -4,10 +4,27 @@ CREATE TABLE IF NOT EXISTS accounts (
  username text UNIQUE NOT NULL,
  password_hash text NOT NULL
 );
+-- Existing accounts keep their legacy archive. New accounts select a key format on first pairing.
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS sms_key_version smallint NOT NULL DEFAULT 1 CHECK (sms_key_version BETWEEN 0 AND 2);
+ALTER TABLE accounts ALTER COLUMN sms_key_version SET DEFAULT 0;
+GRANT UPDATE (sms_key_version) ON accounts TO psms_runtime;
+CREATE TABLE IF NOT EXISTS archive_rekeys (
+ account_id bigint PRIMARY KEY REFERENCES accounts ON DELETE CASCADE,
+ batch text NOT NULL, writer text NOT NULL CHECK (length(writer)=64), pending boolean NOT NULL
+);
+GRANT SELECT,DELETE ON archive_rekeys TO psms_runtime;
+-- Personal password backup; only client-encrypted envelopes reach this table.
+CREATE TABLE IF NOT EXISTS password_vault_backups (
+ account_id bigint PRIMARY KEY REFERENCES accounts ON DELETE CASCADE,
+ revision bigint NOT NULL CHECK (revision > 0),
+ envelope bytea NOT NULL CHECK (octet_length(envelope) BETWEEN 44 AND 33554432)
+);
+GRANT SELECT,INSERT,UPDATE ON password_vault_backups TO psms_runtime;
 CREATE TABLE IF NOT EXISTS sessions (
  digest bytea PRIMARY KEY, account_id bigint NOT NULL REFERENCES accounts ON DELETE CASCADE,
  expires_at timestamptz NOT NULL, scope text NOT NULL CHECK (scope IN ('owner','upload'))
 );
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS supports_shared_kit boolean NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS sessions_by_account ON sessions(account_id);
 CREATE TABLE IF NOT EXISTS archived_messages (
  account_id bigint NOT NULL REFERENCES accounts ON DELETE CASCADE, id text NOT NULL,

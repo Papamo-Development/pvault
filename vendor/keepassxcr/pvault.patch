@@ -1,0 +1,617 @@
+--- a/src/crypto/keyfile.rs
++++ b/src/crypto/keyfile.rs
+@@ -26,7 +26,12 @@
+     /// Load a key file from disk.
+     pub fn load(path: &Path) -> AppResult<Self> {
+         let data = Zeroizing::new(fs::read(path)?);
+-        let raw_key = Zeroizing::new(parse_keyfile(&data)?);
++        Self::from_bytes(&data)
++    }
++
++    /// Parse a user-selected file without a filesystem (browser).
++    pub fn from_bytes(data: &[u8]) -> AppResult<Self> {
++        let raw_key = Zeroizing::new(parse_keyfile(data)?);
+         Ok(Self { raw_key })
+     }
+ 
+--- a/src/format/kdbx.rs
++++ b/src/format/kdbx.rs
+@@ -40,6 +40,8 @@
+     pub yubikey: Option<YubiKeySlot>,
+     /// Unlocked agent holding the composite key, used instead of the fields above.
+     pub agent: Option<AgentKey>,
++    #[cfg(feature = "compat-fixtures")]
++    fixture_empty: bool,
+ }
+ 
+ impl std::fmt::Debug for Credentials {
+@@ -103,6 +105,8 @@
+             key_file: self.key_file,
+             yubikey: self.yubikey,
+             agent: None,
++            #[cfg(feature = "compat-fixtures")]
++            fixture_empty: false,
+         }
+     }
+ }
+@@ -120,8 +124,19 @@
+         Ok(composite)
+     }
+ 
++    #[cfg(feature = "compat-fixtures")]
++    pub fn empty_fixture() -> Self {
++        let mut key = Self::builder().build();
++        key.fixture_empty = true;
++        key
++    }
++
+     /// True if no credential components were provided.
+     pub fn is_empty(&self) -> bool {
++        #[cfg(feature = "compat-fixtures")]
++        if self.fixture_empty {
++            return false;
++        }
+         self.password.is_none()
+             && self.key_file.is_none()
+             && self.yubikey.is_none()
+@@ -184,7 +199,7 @@
+         let composite = self.composite_key()?;
+         // A YubiKey alone is a valid key. In KDBX 3.1 its answer goes into the
+         // final key, so the KDF then runs over the hash of nothing, as upstream.
+-        if composite.is_empty() && self.yubikey.is_none() {
++        if composite.is_empty() && self.is_empty() {
+             return Err(AppError::InvalidInput("empty composite key".to_string()));
+         }
+         kdf.transform(&composite.raw_key_with(challenge_response))
+@@ -295,12 +310,19 @@
+ /// temporary file in the same directory, which is then renamed over the
+ /// database. A crash or full disk mid-save leaves the previous file intact.
+ pub fn write_kdbx(path: &Path, file: &KdbxFile, credentials: &Credentials) -> AppResult<()> {
+-    let data = write_kdbx_bytes(file, credentials)?;
+-    write_atomic(path, &data)
+-}
+-
+-/// Atomically replace `path` with `data`, keeping the existing file's permissions.
+-fn write_atomic(path: &Path, data: &[u8]) -> AppResult<()> {
++    write_atomic(path, |sink| write_to(sink, file, credentials))
++}
++
++/// Writes the complete encrypted stream, propagating short writes and device errors.
++pub fn write_to(sink: &mut dyn Write, file: &KdbxFile, credentials: &Credentials) -> AppResult<()> {
++    let bytes = write_kdbx_bytes(file, credentials)?;
++    sink.write_all(&bytes)?;
++    sink.flush()?;
++    Ok(())
++}
++
++/// Atomically publish a completed stream, retaining existing permissions.
++fn write_atomic(path: &Path, emit: impl FnOnce(&mut fs::File) -> AppResult<()>) -> AppResult<()> {
+     // Follow a symlinked database so the link itself is not replaced by a file.
+     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+     let dir = match target.parent() {
+@@ -318,6 +340,7 @@
+         hex::encode(suffix)
+     ));
+ 
++    let mut created = false;
+     let result = (|| -> AppResult<()> {
+         let mut options = fs::OpenOptions::new();
+         options.write(true).create_new(true);
+@@ -328,10 +351,11 @@
+             options.mode(0o600);
+         }
+         let mut handle = options.open(&temp)?;
++        created = true;
+         if let Ok(existing) = fs::metadata(&target) {
+             handle.set_permissions(existing.permissions())?;
+         }
+-        handle.write_all(data)?;
++        emit(&mut handle)?;
+         handle.sync_all()?;
+         drop(handle);
+         fs::rename(&temp, &target)?;
+@@ -343,13 +367,13 @@
+         Ok(())
+     })();
+ 
+-    if result.is_err() {
++    if result.is_err() && created {
+         let _ = fs::remove_file(&temp);
+     }
+     result
+ }
+ 
+-fn read_kdbx_bytes(data: &[u8], credentials: &Credentials) -> AppResult<KdbxFile> {
++pub fn read_kdbx_bytes(data: &[u8], credentials: &Credentials) -> AppResult<KdbxFile> {
+     let mut cursor = Cursor::new(data);
+ 
+     let sig1 = read_u32_le(&mut cursor)?;
+@@ -362,6 +386,9 @@
+     let version = KdbxVersion::from_u32(version_raw)
+         .ok_or_else(|| AppError::Format("unsupported KDBX version".to_string()))?;
+ 
++    if matches!(version, KdbxVersion::Future4(_)) {
++        return Err(AppError::Format("newer KDBX minor version".into()));
++    }
+     let header = read_header(&mut cursor, version)?;
+     let header_end = usize::try_from(cursor.position())
+         .map_err(|_| AppError::Format("header too large".to_string()))?;
+@@ -424,13 +451,16 @@
+     })
+ }
+ 
+-fn write_kdbx_bytes(file: &KdbxFile, credentials: &Credentials) -> AppResult<Vec<u8>> {
++pub fn write_kdbx_bytes(file: &KdbxFile, credentials: &Credentials) -> AppResult<Vec<u8>> {
+     if credentials.is_empty() {
+         return Err(AppError::InvalidInput(
+             "credentials required to encrypt database".to_string(),
+         ));
+     }
+ 
++    if matches!(file.version, KdbxVersion::Future4(_)) {
++        return Err(AppError::Format("refusing to rewrite newer KDBX".into()));
++    }
+     let mut kdf = file.kdf.clone();
+     randomize_kdf_seed(&mut kdf);
+ 
+@@ -1117,6 +1147,8 @@
+             key_file: None,
+             yubikey: None,
+             agent: None,
++            #[cfg(feature = "compat-fixtures")]
++            fixture_empty: false,
+         };
+         let kdf = KdfConfig::Aes {
+             seed: vec![1u8; 32],
+@@ -1156,6 +1188,8 @@
+             key_file: None,
+             yubikey: None,
+             agent: None,
++            #[cfg(feature = "compat-fixtures")]
++            fixture_empty: false,
+         };
+         (file, credentials)
+     }
+@@ -1279,6 +1313,8 @@
+             key_file: None,
+             yubikey: None,
+             agent: None,
++            #[cfg(feature = "compat-fixtures")]
++            fixture_empty: false,
+         };
+         for file in [file4, kdbx3_file()] {
+             let saved = write_kdbx_bytes(&file, &credentials).expect("write");
+--- a/src/format/mod.rs
++++ b/src/format/mod.rs
+@@ -21,6 +21,9 @@
+     FILE_VERSION_3_1, FILE_VERSION_4_0, FILE_VERSION_4_1, FILE_VERSION_CRITICAL_MASK,
+     HeaderFieldId, InnerHeaderFieldId, KDBX_SIGNATURE_1, KDBX_SIGNATURE_2, VariantFieldType,
+ };
+-pub use kdbx::{Credentials, CredentialsBuilder, KdbxFile, read_kdbx, write_kdbx};
++pub use kdbx::{
++    Credentials, CredentialsBuilder, KdbxFile, read_kdbx, read_kdbx_bytes, write_kdbx,
++    write_kdbx_bytes, write_to,
++};
+ pub use types::{Compression, KdbxVersion};
+ pub use variant_map::{VariantValue, read_variant_map, write_variant_map};
+--- a/src/format/types.rs
++++ b/src/format/types.rs
+@@ -3,6 +3,10 @@
+ /// Supported KDBX versions.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ pub enum KdbxVersion {
++    /// Legacy files are upgraded to 3.1 on save.
++    V3_0,
++    /// Retain the reported version for diagnostics. Writing it is forbidden.
++    Future4(u16),
+     /// KDBX 3.1.
+     V3_1,
+     /// KDBX 4.0.
+@@ -16,9 +20,11 @@
+     /// Parse a version number.
+     pub fn from_u32(version: u32) -> Option<Self> {
+         match version {
++            0x0003_0000 => Some(Self::V3_0),
+             FILE_VERSION_3_1 => Some(Self::V3_1),
+             FILE_VERSION_4_0 => Some(Self::V4_0),
+             FILE_VERSION_4_1 => Some(Self::V4_1),
++            0x0004_0002..=0x0004_ffff => Some(Self::Future4(version as u16)),
+             _ => None,
+         }
+     }
+@@ -26,15 +32,21 @@
+     /// Return the version number written in the file header.
+     pub fn as_u32(self) -> u32 {
+         match self {
++            Self::V3_0 => 0x0003_0000,
++            Self::Future4(minor) => 0x0004_0000 | u32::from(minor),
+             Self::V3_1 => FILE_VERSION_3_1,
+             Self::V4_0 => FILE_VERSION_4_0,
+             Self::V4_1 => FILE_VERSION_4_1,
+         }
+     }
+ 
++    pub fn has_minor_version_mismatch(self) -> bool {
++        matches!(self, Self::Future4(_))
++    }
++
+     /// True for KDBX4 formats.
+     pub fn is_kdbx4(self) -> bool {
+-        matches!(self, Self::V4_0 | Self::V4_1)
++        matches!(self, Self::V4_0 | Self::V4_1 | Self::Future4(_))
+     }
+ }
+ 
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -44,24 +44,12 @@
+ //! A key file or YubiKey goes through [`Credentials::builder`]. The file's
+ //! settings (cipher, KDF, compression) are public fields of [`KdbxFile`].
+ //!
+-//! # Features
+-//!
+-//! - `cli` (default): the `keepassxcr` binary. Library users can skip its
+-//!   dependencies (clap, the clipboard, the progress bar, ...) with
+-//!   `keepassxcr = { version = "0.3", default-features = false }`.
+-//!
+-//! # Stability
+-//!
+-//! The API may still change between 0.x releases. The public modules are
+-//! [`mod@format`], [`model`], [`crypto`], [`error`] and [`yubikey`]; anything
+-//! hidden from these docs serves the command-line tool and is not part of the
+-//! library API.
++//! pVault builds this library without the command-line tool. Only compatibility
++//! tests may enable fixture credentials or emulated challenge responses.
+ 
+ #[doc(hidden)]
+ pub mod agent;
+-#[cfg(feature = "cli")]
+-#[doc(hidden)]
+-pub mod cli;
++
+ pub mod crypto;
+ pub mod error;
+ pub mod format;
+@@ -69,7 +57,7 @@
+ #[doc(hidden)]
+ pub mod ssh;
+ pub(crate) mod util;
+-pub(crate) mod xml;
++pub mod xml;
+ pub mod yubikey;
+ 
+ pub use error::{AppError, AppResult};
+--- a/src/model/mod.rs
++++ b/src/model/mod.rs
+@@ -678,6 +678,7 @@
+ /// Database metadata.
+ #[derive(Debug, Clone)]
+ pub struct Meta {
++    generator: String,
+     name: String,
+     description: String,
+     recycle_bin_enabled: bool,
+@@ -689,10 +690,19 @@
+ }
+ 
+ impl Meta {
++    /// Generator of the source document, before the next save.
++    pub fn generator(&self) -> &str {
++        &self.generator
++    }
++    pub(crate) fn set_generator(&mut self, value: String) {
++        self.generator = value;
++    }
++
+     /// Create metadata with a name and KeePassXC's default settings.
+     pub fn new(name: String) -> Self {
+         Self {
+             name,
++            generator: String::new(),
+             description: String::new(),
+             recycle_bin_enabled: true,
+             recycle_bin: None,
+--- a/src/xml/mod.rs
++++ b/src/xml/mod.rs
+@@ -73,7 +73,7 @@
+ }
+ 
+ /// XML output with attachment pool.
+-#[derive(Debug, Clone)]
++#[derive(Clone)]
+ pub struct XmlOutput {
+     /// Serialized XML bytes.
+     pub xml: Vec<u8>,
+@@ -96,6 +96,36 @@
+     algo: ProtectedStreamAlgo,
+     header_hash: Option<&[u8]>,
+ ) -> AppResult<Database> {
++    parse(
++        xml,
++        attachments,
++        protected_stream_key,
++        algo,
++        header_hash,
++        true,
++    )
++}
++
++/// Explicit import mode for unencrypted KeePass XML. KDBX opens always use strict mode.
++pub fn import_xml(xml: &[u8], strict: bool) -> AppResult<Database> {
++    parse(
++        xml,
++        &[],
++        &[0; 32],
++        ProtectedStreamAlgo::Salsa20,
++        None,
++        strict,
++    )
++}
++
++fn parse(
++    xml: &[u8],
++    attachments: &[PoolBinary],
++    protected_stream_key: &[u8],
++    algo: ProtectedStreamAlgo,
++    header_hash: Option<&[u8]>,
++    strict: bool,
++) -> AppResult<Database> {
+     let xml = std::str::from_utf8(xml).map_err(|_| AppError::Xml("invalid utf8".to_string()))?;
+     let mut reader = Reader::from_str(xml);
+     // Values keep their leading and trailing whitespace, as in KeePassXC.
+@@ -108,16 +138,9 @@
+         meta_binaries: HashMap::new(),
+         depth: 0,
+         header_hash: None,
++        strict,
+     };
+-    let database = parser.parse_document()?;
+-    if let (Some(expected), Some(stored)) = (header_hash, parser.header_hash.as_deref()) {
+-        let stored = base64::engine::general_purpose::STANDARD
+-            .decode(stored.trim())
+-            .map_err(|_| AppError::Format("invalid header hash".to_string()))?;
+-        if stored != expected {
+-            return Err(AppError::Format("header hash mismatch".to_string()));
+-        }
+-    }
++    let database = parser.parse_document(header_hash)?;
+     Ok(database)
+ }
+ 
+@@ -234,6 +257,7 @@
+     depth: usize,
+     /// Base64 `Meta/HeaderHash`, if the document has one.
+     header_hash: Option<String>,
++    strict: bool,
+ }
+ 
+ /// Deepest `Group`/`History` nesting accepted when parsing.
+@@ -274,25 +298,51 @@
+ }
+ 
+ impl<'a> Parser<'a> {
+-    fn parse_document(&mut self) -> AppResult<Database> {
++    fn check_header(&self, header_hash: Option<&[u8]>) -> AppResult<()> {
++        if let (Some(expected), Some(stored)) = (header_hash, self.header_hash.as_deref()) {
++            let stored = base64::engine::general_purpose::STANDARD
++                .decode(stored.trim())
++                .map_err(|_| AppError::Format("invalid header hash".to_string()))?;
++            if stored != expected {
++                return Err(AppError::Format("header hash mismatch".to_string()));
++            }
++        }
++        Ok(())
++    }
++    fn parse_document(&mut self, header_hash: Option<&[u8]>) -> AppResult<Database> {
+         let mut database = Database::new("Database".to_string());
+         let mut root_group = None;
++        let mut in_file = false;
++        let mut closed = false;
+         loop {
+-            match self.reader.read_event() {
+-                Ok(Event::Start(e)) if e.name().0 == "Meta" => {
+-                    self.parse_meta(&mut database)?;
+-                }
+-                Ok(Event::Start(e)) if e.name().0 == "Root" => {
++            match self
++                .reader
++                .read_event()
++                .map_err(|_| AppError::Xml("malformed document".into()))?
++            {
++                Event::Start(e) if !in_file && !closed && e.name().0 == "KeePassFile" => {
++                    in_file = true
++                }
++                Event::Start(e) if in_file && e.name().0 == "Meta" => {
++                    self.parse_meta(&mut database)?
++                }
++                Event::Start(e) if in_file && e.name().0 == "Root" && root_group.is_none() => {
++                    self.check_header(header_hash)?;
+                     root_group = Some(self.parse_root(&mut database)?);
+                 }
+-                Ok(Event::Eof) => break,
+-                Err(err) => return Err(AppError::Xml(format!("xml parse error: {err}"))),
+-                _ => {}
+-            }
+-        }
+-        if let Some(group) = root_group {
+-            *database.root_mut() = group;
+-        }
++                Event::Empty(e) if in_file && e.name().0 == "Meta" => (),
++                Event::End(e) if in_file && e.name().0 == "KeePassFile" => {
++                    closed = true;
++                    in_file = false;
++                }
++                Event::Eof if closed => break,
++                Event::Decl(_) | Event::Comment(_) | Event::PI(_) => (),
++                Event::Text(t) if t.as_ref().trim().is_empty() => (),
++                _ => return Err(AppError::Xml("invalid KeePass file structure".into())),
++            }
++        }
++        self.check_header(header_hash)?;
++        *database.root_mut() = root_group.ok_or_else(|| AppError::Xml("missing root".into()))?;
+         Ok(database)
+     }
+ 
+@@ -307,7 +357,8 @@
+                 Ok(Event::Empty(e)) => {
+                     return Ok(Child::Empty(e.name().0.to_string(), attrs(&e), start_pos));
+                 }
+-                Ok(Event::End(_)) | Ok(Event::Eof) => return Ok(Child::End),
++                Ok(Event::End(_)) => return Ok(Child::End),
++                Ok(Event::Eof) => return Err(AppError::Xml("truncated element".into())),
+                 Err(err) => return Err(AppError::Xml(format!("xml parse error: {err}"))),
+                 _ => {}
+             }
+@@ -397,7 +448,7 @@
+                     }
+                     // Regenerated on write.
+                     "Generator" => {
+-                        self.read_text()?;
++                        database.meta_mut().set_generator(self.read_text()?);
+                     }
+                     "HeaderHash" => {
+                         let value = self.read_text()?;
+@@ -505,12 +556,17 @@
+                             uuid,
+                             deletion_time,
+                         });
++                    } else if self.strict {
++                        return Err(AppError::Xml("incomplete deleted object".into()));
+                     }
+                 }
+                 Child::Start(name, _, _) => {
+                     self.reader
+                         .read_to_end(QName(name.as_str()))
+                         .map_err(|err| AppError::Xml(format!("xml parse error: {err}")))?;
++                }
++                Child::Empty(name, ..) if self.strict && name == "DeletedObject" => {
++                    return Err(AppError::Xml("empty deleted object".into()));
+                 }
+                 Child::Empty(..) => {}
+             }
+@@ -565,6 +621,9 @@
+                 Child::End => break,
+                 Child::Start(name, _, _) if name == "Group" && root_group.is_none() => {
+                     root_group = Some(self.parse_group()?);
++                }
++                Child::Start(name, ..) | Child::Empty(name, ..) if name == "Group" => {
++                    return Err(AppError::Xml("invalid root group count".into()));
+                 }
+                 Child::Start(name, _, _) if name == "DeletedObjects" => {
+                     self.parse_deleted_objects(database)?;
+@@ -645,6 +704,8 @@
+         }
+         if let Some(uuid) = uuid {
+             group.set_uuid(uuid);
++        } else if self.strict {
++            return Err(AppError::Xml("missing group UUID".into()));
+         }
+         Ok(group)
+     }
+@@ -707,6 +768,15 @@
+         }
+         if let Some(uuid) = uuid {
+             entry.set_uuid(uuid);
++        } else if self.strict {
++            return Err(AppError::Xml("missing entry UUID".into()));
++        }
++        let id = entry.uuid();
++        for item in entry.history_mut() {
++            if self.strict && item.uuid() != id {
++                return Err(AppError::Xml("history UUID mismatch".into()));
++            }
++            item.set_uuid(id);
+         }
+         Ok(entry)
+     }
+@@ -1176,6 +1246,9 @@
+         let encoded = base64::engine::general_purpose::STANDARD.encode(content);
+         write_text_element(writer, "Value", value_element, &encoded)?;
+     } else {
++        if protect {
++            value_element.push_attribute(("ProtectInMemory", "True"));
++        }
+         write_text_element(writer, "Value", value_element, value)?;
+     }
+ 
+@@ -1282,6 +1355,14 @@
+     element: BytesStart,
+     value: &str,
+ ) -> AppResult<()> {
++    let valid = |ch: char| matches!(ch, '\t' | '\n' | '\r' | ' '..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..);
++    let cleaned;
++    let value = if value.chars().all(valid) {
++        value
++    } else {
++        cleaned = Zeroizing::new(value.chars().filter(|c| valid(*c)).collect::<String>());
++        cleaned.as_str()
++    };
+     // An empty value must be a self-closing tag: with indentation, a separate
+     // end tag would put whitespace inside the element and change the value.
+     if value.is_empty() {
+@@ -1354,7 +1435,8 @@
+ <Entry><UUID>AQEBAQEBAQEBAQEBAQEBAQ==</UUID><Tags>a;b</Tags><Times><Expires>True</Expires></Times>
+ <String><Key>Title</Key><Value>E</Value></String><AutoType><Enabled>True</Enabled></AutoType></Entry>
+ </Group><DeletedObjects><DeletedObject><UUID>AgICAgICAgICAgICAgICAg==</UUID><DeletionTime>2024-01-01T00:00:00Z</DeletionTime></DeletedObject></DeletedObjects></Root></KeePassFile>"#;
+-        let db = read_database(xml, &[], &KEY, ProtectedStreamAlgo::Salsa20, None).expect("read");
++        let db =
++            super::parse(xml, &[], &KEY, ProtectedStreamAlgo::Salsa20, None, false).expect("read");
+         let output = write_database(
+             &db,
+             &KEY,
+@@ -1431,12 +1513,14 @@
+     }
+ 
+     fn parse(xml: &str) -> AppResult<Database> {
+-        read_database(
++        // These minimal synthetic documents omit UUIDs intentionally.
++        super::parse(
+             xml.as_bytes(),
+             &[],
+             &KEY,
+             ProtectedStreamAlgo::Salsa20,
+             None,
++            false,
+         )
+     }
+ 
+--- a/src/yubikey/mod.rs
++++ b/src/yubikey/mod.rs
+@@ -19,6 +19,7 @@
+ mod emulator;
+ #[cfg(unix)]
+ pub mod forward;
++#[cfg(not(target_arch = "wasm32"))]
+ mod hid;
+ mod otp;
+ 
+@@ -98,6 +99,12 @@
+ /// Fails when no key answers or the challenge fails.
+ pub fn challenge(slot: YubiKeySlot, challenge: &[u8]) -> AppResult<Response> {
+     let padded = pad_challenge(challenge)?;
++    // Only the compatibility test build reserves these two synthetic serials.
++    #[cfg(all(feature = "compat-fixtures", feature = "software-yubikey"))]
++    if let Some(id @ (0xffff_ff01 | 0xffff_ff02)) = slot.serial {
++        let key = emulator::EmulatedKey::new(&[id as u8; 20], emulator::Mode::Variable);
++        return otp::Otp::without_delay(key).hmac_sha1(slot.slot, &padded, &mut || {});
++    }
+     #[cfg(unix)]
+     if let Some(response) = forward::challenge(slot, &padded)? {
+         return Ok(response);
+@@ -116,7 +123,15 @@
+     if let Some(key) = emulator::EmulatedKey::from_env()? {
+         return otp::Otp::without_delay(key).hmac_sha1(slot.slot, padded, on_touch);
+     }
+-    hid::challenge(slot, padded, on_touch)
++    #[cfg(not(target_arch = "wasm32"))]
++    return hid::challenge(slot, padded, on_touch);
++    #[cfg(target_arch = "wasm32")]
++    {
++        let _ = (slot, padded, on_touch);
++        Err(AppError::InvalidInput(
++            "Hardware keys require the desktop app".into(),
++        ))
++    }
+ }
+ 
+ fn print_touch_prompt() {

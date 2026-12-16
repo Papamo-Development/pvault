@@ -1,0 +1,23 @@
+[Unit]
+Description=Papamo website icon proxy
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/pvault-icons
+DynamicUser=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+LimitCORE=0
+MemoryMax=384M
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

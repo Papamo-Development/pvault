@@ -102,6 +102,14 @@ fn http() -> Result<(tokio::runtime::Runtime, reqwest::Client), &'static str> {
     Ok((rt, client))
 }
 impl Relay {
+    #[cfg(test)]
+    pub(crate) fn fixture(key: String) -> Self {
+        Self {
+            base: HOSTED.into(),
+            token: String::new(),
+            key,
+        }
+    }
     pub(crate) fn call(
         &self,
         method: reqwest::Method,
@@ -113,6 +121,13 @@ impl Relay {
             let mut req = client
                 .request(method, format!("{}{route}", self.base))
                 .bearer_auth(&self.token);
+            if self.is_hosted() && self.key.len() == 64 {
+                use sha2::{Digest, Sha256};
+                let mut hash = Sha256::new();
+                hash.update(b"pVault/sms-writer/v2:");
+                hash.update(self.key.as_bytes());
+                req = req.header("x-pvault-writer", format!("{:x}", hash.finalize()));
+            }
             if let Some(body) = body {
                 req = req.json(&body);
             }
