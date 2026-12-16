@@ -20,3 +20,5 @@ Papamo_SMS_Encrypted_Ready.shortcut
 /site-icons/target/
 
 /vendor/keepassxcr/target/
+
+/web/vault/target/

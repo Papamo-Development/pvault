@@ -326,3 +326,26 @@ Password entries accept an optional website or domain in the KDBX URL field. The
 ## Editing logins
 
 Click a Password Health result, double-click a Passwords row or choose Edit login. The editor keeps the current password when the replacement field is empty. Updates preserve the entry UUID and other fields, and use KDBX history limits. Local edits save to the same file. pVault checks the ciphertext revision, verifies a staged encrypted file, locks the destination and checks for conflicts before atomic replacement. Reopen if another writer changed the vault. The CLI keeps its explicit new-file output contract. Papamo saves check the server revision before updating. This editor runs in the unlocked desktop session. The CLI import path and archive-only surfaces have no interactive password editor.
+
+## Web vault parity
+
+The active web client lives in the Papamo site's shared-recovery branch at
+`/sms/inbox`. Its worker uses the same KDBX codec, save-version rules, database
+operations, search and password scoring as the desktop app. To rebuild the
+browser module, install the wasm32-unknown-unknown target for nightly-2026-11-26
+and wasm-bindgen-cli 0.2.130. Run `web/vault/build.sh` with the absolute path
+to the site's `public/psms-inbox/wasm` directory. Keep the generated JS and
+Wasm together. In the site checkout run `npm run build`, `node tools/vault-route.mjs`
+and, with Playwright and Chrome available, `node tools/vault-browser.mjs`.
+The browser test intercepts network calls. It does not verify a live deployment.
+The synthetic browser envelope in `tests/fixtures/web` is opened independently
+by the desktop recovery test.
+
+Browser file permissions determine whether a local edit can replace its
+original file. A browser without writable handles downloads encrypted copies.
+A changed original is preserved. Use a separate tab for each open database.
+Hardware challenge-response and desktop OS integrations require the native
+client. Team inbox permissions never unlock a personal password vault. A
+remembered SMS key only restores messages. Health history is encrypted per
+browser and daily checks require an unlocked, visible page. The website's
+hosting limits still need a staging check for large encrypted requests.

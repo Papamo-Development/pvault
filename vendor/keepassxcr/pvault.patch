@@ -1,3 +1,19 @@
+--- a/src/crypto/keyfile.rs
++++ b/src/crypto/keyfile.rs
+@@ -26,7 +26,12 @@
+     /// Load a key file from disk.
+     pub fn load(path: &Path) -> AppResult<Self> {
+         let data = Zeroizing::new(fs::read(path)?);
+-        let raw_key = Zeroizing::new(parse_keyfile(&data)?);
++        Self::from_bytes(&data)
++    }
++
++    /// Parse a user-selected file without a filesystem (browser).
++    pub fn from_bytes(data: &[u8]) -> AppResult<Self> {
++        let raw_key = Zeroizing::new(parse_keyfile(data)?);
+         Ok(Self { raw_key })
+     }
+ 
 --- a/src/format/kdbx.rs
 +++ b/src/format/kdbx.rs
 @@ -40,6 +40,8 @@
@@ -561,7 +577,15 @@
  
 --- a/src/yubikey/mod.rs
 +++ b/src/yubikey/mod.rs
-@@ -98,6 +98,12 @@
+@@ -19,6 +19,7 @@
+ mod emulator;
+ #[cfg(unix)]
+ pub mod forward;
++#[cfg(not(target_arch = "wasm32"))]
+ mod hid;
+ mod otp;
+ 
+@@ -98,6 +99,12 @@
  /// Fails when no key answers or the challenge fails.
  pub fn challenge(slot: YubiKeySlot, challenge: &[u8]) -> AppResult<Response> {
      let padded = pad_challenge(challenge)?;
@@ -574,3 +598,20 @@
      #[cfg(unix)]
      if let Some(response) = forward::challenge(slot, &padded)? {
          return Ok(response);
+@@ -116,7 +123,15 @@
+     if let Some(key) = emulator::EmulatedKey::from_env()? {
+         return otp::Otp::without_delay(key).hmac_sha1(slot.slot, padded, on_touch);
+     }
+-    hid::challenge(slot, padded, on_touch)
++    #[cfg(not(target_arch = "wasm32"))]
++    return hid::challenge(slot, padded, on_touch);
++    #[cfg(target_arch = "wasm32")]
++    {
++        let _ = (slot, padded, on_touch);
++        Err(AppError::InvalidInput(
++            "Hardware keys require the desktop app".into(),
++        ))
++    }
+ }
+ 
+ fn print_touch_prompt() {

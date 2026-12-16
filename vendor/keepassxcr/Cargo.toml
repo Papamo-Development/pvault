@@ -36,6 +36,7 @@ libc = "0.2"
 time = { version = "0.3", features = ["formatting", "parsing"] }
 hex = "0.4"
 tracing = "0.1"
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # YubiKey OTP interface: IOKit on macOS (opened shared), pure-Rust hidraw on Linux.
 hidapi = { version = "2.6.7", default-features = false, features = ["linux-native-basic-udev", "macos-shared-device"] }
 

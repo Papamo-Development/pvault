@@ -2544,6 +2544,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pvault-operations"
+version = "0.1.0"
+dependencies = [
+ "keepassxcr",
+ "quick-xml",
+ "serde",
+ "uuid",
+]
+
+[[package]]
 name = "pvault-store"
 version = "0.1.0"
 dependencies = [
@@ -2551,12 +2561,11 @@ dependencies = [
  "bip39",
  "getrandom 0.4.3",
  "keepassxcr",
+ "pvault-operations",
  "pvault-wire",
- "quick-xml",
  "reqwest",
  "ring",
  "rustls 0.23.46",
- "serde",
  "tempfile",
  "uuid",
  "webpki-roots 1.0.12",

@@ -1,4 +1,5 @@
 //! Operations on a private working copy. Publish only after successful validation.
+pub mod version;
 use keepassxcr::{
     Database, Entry, Group,
     model::{Attachment, Removal, Times, Timestamp},

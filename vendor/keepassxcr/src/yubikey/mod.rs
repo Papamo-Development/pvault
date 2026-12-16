@@ -19,6 +19,7 @@ use crate::error::{AppError, AppResult};
 mod emulator;
 #[cfg(unix)]
 pub mod forward;
+#[cfg(not(target_arch = "wasm32"))]
 mod hid;
 mod otp;
 
@@ -122,7 +123,15 @@ fn local_challenge(
     if let Some(key) = emulator::EmulatedKey::from_env()? {
         return otp::Otp::without_delay(key).hmac_sha1(slot.slot, padded, on_touch);
     }
-    hid::challenge(slot, padded, on_touch)
+    #[cfg(not(target_arch = "wasm32"))]
+    return hid::challenge(slot, padded, on_touch);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (slot, padded, on_touch);
+        Err(AppError::InvalidInput(
+            "Hardware keys require the desktop app".into(),
+        ))
+    }
 }
 
 fn print_touch_prompt() {

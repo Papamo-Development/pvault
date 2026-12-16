@@ -26,7 +26,12 @@ impl KeyFile {
     /// Load a key file from disk.
     pub fn load(path: &Path) -> AppResult<Self> {
         let data = Zeroizing::new(fs::read(path)?);
-        let raw_key = Zeroizing::new(parse_keyfile(&data)?);
+        Self::from_bytes(&data)
+    }
+
+    /// Parse a user-selected file without a filesystem (browser).
+    pub fn from_bytes(data: &[u8]) -> AppResult<Self> {
+        let raw_key = Zeroizing::new(parse_keyfile(data)?);
         Ok(Self { raw_key })
     }
 

@@ -1,0 +1,12 @@
+[package]
+name = "pvault-operations"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+keepassxcr = { path = "../../vendor/keepassxcr", default-features = false }
+uuid = { version = "1", features = ["v4"] }
+quick-xml = { version = "0.42", features = ["serialize"] }
+serde = { version = "1", features = ["derive"] }

@@ -5666,8 +5666,8 @@ dependencies = [
  "percent-encoding",
  "plist",
  "pvault-icons",
+ "pvault-search",
  "pvault-store",
- "regex",
  "reqwest",
  "ring",
  "roxmltree 0.21.2",
@@ -5679,7 +5679,6 @@ dependencies = [
  "url",
  "uuid",
  "winresource",
- "zxcvbn",
 ]
 
 [[package]]
@@ -5692,6 +5691,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "pvault-operations"
+version = "0.1.0"
+dependencies = [
+ "keepassxcr",
+ "quick-xml 0.42.0",
+ "serde",
+ "uuid",
+]
+
+[[package]]
+name = "pvault-search"
+version = "0.1.0"
+dependencies = [
+ "keepassxcr",
+ "regex",
+ "zxcvbn",
+]
+
+[[package]]
 name = "pvault-store"
 version = "0.1.0"
 dependencies = [
@@ -5699,12 +5717,11 @@ dependencies = [
  "bip39",
  "getrandom 0.4.3",
  "keepassxcr",
+ "pvault-operations",
  "pvault-wire",
- "quick-xml 0.42.0",
  "reqwest",
  "ring",
  "rustls",
- "serde",
  "tempfile",
  "uuid",
  "webpki-roots",

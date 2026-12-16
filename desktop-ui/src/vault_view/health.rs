@@ -89,9 +89,7 @@ impl OpenVault {
     }
 }
 
-pub(super) fn weak(password: &str) -> bool {
-    password.chars().count() < 15 || zxcvbn::zxcvbn(password, &[]).score() < zxcvbn::Score::Three
-}
+pub(super) use pvault_search::weak;
 
 impl Report {
     fn toggle_daily(&mut self, db: &Connection) {
