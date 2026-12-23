@@ -920,6 +920,9 @@ async fn missed(State(a): State<App>, h: HeaderMap) -> Result<StatusCode, Failur
 /// pSMS for Mac saw that no phone sent.
 async fn health(State(a): State<App>, h: HeaderMap) -> Reply {
     let user = identity(&a, &h, false).await?;
+    phone_health(&a, user).await
+}
+async fn phone_health(a: &App, user: i64) -> Reply {
     let db = a.pool.get().await.map_err(|_| DOWN)?;
     let phones = db
         .query(
@@ -1187,6 +1190,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route("/otp/recent", get(browser::recent))
         .route("/otp/events", get(browser::events))
+        .route("/otp/health", get(browser::health))
         .route("/plans", get(plans::list))
         .route("/billing/plus", post(polar::checkout))
         .route("/billing/polar/webhook", post(polar::webhook))

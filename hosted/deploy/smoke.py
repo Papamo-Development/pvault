@@ -54,6 +54,9 @@ try:
     personal=first_browser["token"]
     assert call("otp/recent",token=personal)[1][0]["body"]==msg["body"]
     assert call("otp/recent",token=second_browser["token"])[1]==[]
+    assert len(call("otp/health",token=personal)[1]["phones"])==1
+    assert call("otp/health",token=second_browser["token"])[1]["phones"]==[]
+    assert call("otp/health",token=upload)[0]==401
     for denied in ("messages","me","pair","auth/browser"):
         assert call(denied,{} if denied in ("pair","auth/browser") else None,personal)[0]==401
     assert call("messages",msg,personal)[0]==401

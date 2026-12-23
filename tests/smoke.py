@@ -126,6 +126,9 @@ class ArchiveTest(unittest.TestCase):
                 self.assertEqual(self.request("PUT","/authenticator-vault",browser,{"revision":0,"items":[]})[0],409)
                 self.assertEqual(self.request("PUT","/authenticator-vault",browser,{"revision":1,"items":["otpauth://totp/A"]})[0],400)
                 self.assertEqual(self.request("GET","/authenticator-vault",browser)[1]["items"],[item])
+                # pAutofill reads phone health with its Browser autofill token; a phone's token can't.
+                self.assertIn("checked_in_at",self.request("GET","/otp/health",browser)[1]["phones"][0])
+                self.assertEqual(self.request("GET","/otp/health",upload)[0],401)
                 req=Request(self.base+"/otp/events",headers={"Authorization":"Bearer "+browser})
                 with urlopen(req,timeout=8) as stream:
                     def frame():

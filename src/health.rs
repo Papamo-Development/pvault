@@ -67,6 +67,22 @@ async fn health(
     if !archive.is_owner(&headers) {
         return Err(StatusCode::UNAUTHORIZED);
     }
+    report(archive).await
+}
+
+/// The same report for a Browser autofill token, so pAutofill can warn that codes have stopped
+/// arriving. It holds times and a count, never a message.
+async fn health_for_browser(
+    State(archive): State<Archive>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, StatusCode> {
+    if !archive.app_token(&headers, "browser") {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    report(archive).await
+}
+
+async fn report(archive: Archive) -> Result<Json<Value>, StatusCode> {
     tokio::task::spawn_blocking(move || {
         let db = archive
             .db
@@ -101,5 +117,6 @@ pub fn routes(prefix: &str, archive: Archive) -> Router<Archive> {
         .route(&format!("{prefix}/checkin"), post(checkin))
         .route(&format!("{prefix}/health"), get(health))
         .route(&format!("{prefix}/health/missed"), post(missed))
+        .route(&format!("{prefix}/otp/health"), get(health_for_browser))
         .with_state(archive)
 }

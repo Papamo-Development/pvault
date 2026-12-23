@@ -58,6 +58,12 @@ pub(super) async fn recent(
         ),
     ))
 }
+/// Phone health for pAutofill, so it can warn that codes have stopped arriving: times and a
+/// count, never a message.
+pub(super) async fn health(State(a): State<App>, h: HeaderMap) -> Reply {
+    let user = account(&a, &h).await?;
+    phone_health(&a, user).await
+}
 pub(super) async fn listen(conf: Config, tx: broadcast::Sender<Option<i64>>) {
     loop {
         if let Ok((client, mut conn)) = conf.connect(NoTls).await {
