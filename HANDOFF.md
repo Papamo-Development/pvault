@@ -108,6 +108,7 @@ AGENTS.md asks every surface to match. Web is the hosted inbox at papamo.dev/sms
 | Recovery kit again | Settings | Settings | `onboard` writes a fresh kit | — |
 | Appearance | Settings | Settings | `manage theme` | — |
 | Browser autofill | Settings | Access tokens | `manage access` | — |
+| Connected inboxes for email codes | Setup step and Settings → Email codes: one connector address per email address, kept by autofill.papamo.dev | Gap: connect them in the web inbox or the pAutofill extension, which handle Gmail's confirmation | Gap | Gap |
 | pAutofill authenticator vault | — (Papamo accounts use autofill.papamo.dev) | — (nothing to show: ciphertext only) | — | — |
 | pAutofill desktop app reads one-time codes | Signs in through papamo.dev and gets a year-long `autofill` session; listed in Settings as **pAutofill** with Revoke | Self-hosted: the browser token from Access tokens, made to last a year | `manage access create browser --days 365` | — (the app is the client) |
 | Scoped tokens, webhooks, sync timing | — (hosted has none) | Settings | `manage` | — |
