@@ -4,6 +4,7 @@ mod password_vault;
 mod plans;
 mod polar;
 mod rekey;
+mod reset;
 mod sync;
 mod teams;
 mod webhooks;
@@ -1028,6 +1029,12 @@ async fn erase(State(a): State<App>, h: HeaderMap) -> Result<StatusCode, Failure
         .ok_or(DENIED)?
         .get(0);
     let tx = db.transaction().await.map_err(|_| DOWN)?;
+    erase_archive(&tx, user).await?;
+    tx.commit().await.map_err(|_| DOWN)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+/// Everything sealed with the archive key, and the phones and apps that hold it.
+async fn erase_archive(tx: &deadpool_postgres::Transaction<'_>, user: i64) -> Result<(), Failure> {
     for sql in [
         "DELETE FROM archive_rekeys WHERE account_id=$1",
         "UPDATE accounts SET sms_key_version=0 WHERE id=$1",
@@ -1042,8 +1049,7 @@ async fn erase(State(a): State<App>, h: HeaderMap) -> Result<StatusCode, Failure
     ] {
         tx.execute(sql, &[&user]).await.map_err(|_| DOWN)?;
     }
-    tx.commit().await.map_err(|_| DOWN)?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 #[derive(Deserialize)]
 struct ReadIds {
@@ -1183,6 +1189,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route("/auth/exchange", post(exchange))
         .route("/auth/session", delete(logout))
+        .route("/auth/reset", post(reset::request))
+        .route("/auth/reset/confirm", post(reset::confirm))
         .route("/me", get(me))
         .route(
             "/auth/browser",

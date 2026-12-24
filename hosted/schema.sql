@@ -19,7 +19,15 @@ CREATE TABLE IF NOT EXISTS password_vault_backups (
  revision bigint NOT NULL CHECK (revision > 0),
  envelope bytea NOT NULL CHECK (octet_length(envelope) BETWEEN 44 AND 33554432)
 );
-GRANT SELECT,INSERT,UPDATE ON password_vault_backups TO psms_runtime;
+-- codeint-ignore-next-line grant-or-revoke -- the lost-key reset deletes these rows
+GRANT SELECT,INSERT,UPDATE,DELETE ON password_vault_backups TO psms_runtime;
+-- One open link to delete a vault whose recovery key is lost. Only its digest is stored.
+CREATE TABLE IF NOT EXISTS vault_resets (
+ account_id bigint PRIMARY KEY REFERENCES accounts ON DELETE CASCADE,
+ digest bytea UNIQUE NOT NULL, requested_at timestamptz NOT NULL, expires_at timestamptz NOT NULL
+);
+-- codeint-ignore-next-line grant-or-revoke -- the lost-key reset deletes these rows
+GRANT SELECT,INSERT,UPDATE,DELETE ON vault_resets TO psms_runtime;
 CREATE TABLE IF NOT EXISTS sessions (
  digest bytea PRIMARY KEY, account_id bigint NOT NULL REFERENCES accounts ON DELETE CASCADE,
  expires_at timestamptz NOT NULL, scope text NOT NULL CHECK (scope IN ('owner','upload'))

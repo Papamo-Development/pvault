@@ -63,7 +63,8 @@ def auth_key(device, subject):
                 info=b"papamo/pautofill/authenticator-vault/v1").derive(device.encode())
 
 
-def run_test(root, stack, receiver, cli, hosted):
+def services(root, stack, receiver, hosted):
+    """Both hosted services over a disposable PostgreSQL cluster and receiver database."""
     db_port, sms_port, auth_port = port(), port(), port()
     env = dict(os.environ, PGUSER="fixture", PGHOST="127.0.0.1", PGPORT=str(db_port), PGDATABASE="postgres")
     def run(args, **kwargs):
@@ -115,7 +116,11 @@ def run_test(root, stack, receiver, cli, hosted):
         return call(sms_port, "/free/v1/" + path, token, *args, **kwargs)
     def vault(token, *args, **kwargs):
         return call(auth_port, "/v1/authenticator-vault?format=2", token, *args, **kwargs)
+    return env, run, pg, key, authdb, auth_port, sms, vault
 
+
+def run_test(root, stack, receiver, cli, hosted):
+    env, run, pg, key, authdb, auth_port, sms, vault = services(root, stack, receiver, hosted)
     subject = str(uuid.uuid4())
     owner = sms("auth/exchange",key,{"subject":subject,"username":"fixture"},"POST")["token"]
     a_session = call(auth_port,"/v1/account/exchange",key,{"subject":subject},"POST")["token"]
