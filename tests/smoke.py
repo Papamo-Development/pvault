@@ -69,6 +69,249 @@ class ArchiveTest(unittest.TestCase):
         self.assertNotEqual(result.returncode,0)
         self.assertFalse((self.root/"pair").exists())
 
+    def check_webhooks(self, upload, owner, msg):
+        api = self.cli("manage","access","create","api","--days","7")
+        url = "https://127.0.0.1:1/original"
+        status, created = self.request("POST","/webhooks",api,{"url":url})
+        self.assertEqual(status, 201)
+        resource = "/webhooks/" + created["id"]
+        expected = {"id":created["id"], "url":url}
+        self.assertEqual(self.request("GET",resource,api), (200,expected))
+        self.assertIn(expected,self.request("GET","/webhooks",api)[1]["webhooks"])
+        self.assertEqual(self.request("PATCH",resource,upload,{"url":url})[0],401)
+        self.assertEqual(self.request("PATCH",resource,api,{"url":"http://example.org"})[0],400)
+        expected["url"] = url + "/new"
+        self.assertEqual(self.request("PATCH",resource,api,{"url":expected["url"]}), (200,expected))
+        self.assertEqual(self.request("GET",resource,api), (200,expected))
+        self.assertEqual(self.request("DELETE",resource,api)[0],204)
+        self.assertEqual(self.request("GET",resource,api)[0],404)
+        self.assertEqual(self.request("PATCH",resource,api,{"url":url})[0],404)
+        hooks = []
+        for target in ("first","second"):
+            response, hook = self.request("POST","/webhooks",owner,{"url":f"https://127.0.0.1:1/{target}"})
+            self.assertEqual(response,201)
+            self.assertNotIn(hook["token"],(upload,owner))
+            hooks.append(hook)
+        self.assertNotEqual(hooks[0]["token"],hooks[1]["token"])
+        listing = self.request("GET","/webhooks",owner)[1]["webhooks"]
+        self.assertTrue(all(set(h)=={"id","url"} for h in listing))
+        for hook in hooks:
+            for method,resource,payload in (("GET","/contacts",None),("POST","/messages",msg),("POST","/webhooks/"+hooks[1]["id"]+"/rotate",None)):
+                self.assertEqual(self.request(method,resource,hook["token"],payload)[0],401)
+        rotated = self.request("POST","/webhooks/"+hooks[0]["id"]+"/rotate",owner)[1]
+        self.assertNotEqual(rotated["token"],hooks[0]["token"])
+
+    def check_browser_access(self, upload, owner, raw, msg):
+        self.assertEqual(self.request("POST","/messages",upload,raw)[0],422)
+        self.assertEqual(self.request("POST","/messages","wrong",msg)[0],401)
+        browser=self.cli("manage","access","create","browser","--days","7")
+        for invalid in ("wrong",upload,owner):
+            self.assertEqual(self.request("GET","/otp/events",invalid)[0],401)
+        # pAutofill's authenticator vault: ciphertext only, behind the browser token.
+        for invalid in ("wrong",upload,owner):
+            self.assertEqual(self.request("GET","/authenticator-vault",invalid)[0],401)
+        status,vault=self.request("GET","/authenticator-vault",browser)
+        self.assertEqual((status,vault["revision"],vault["items"]),(200,0,[]))
+        item="A"*40
+        self.assertEqual(self.request("PUT","/authenticator-vault",browser,{"revision":0,"items":[item]})[0],204)
+        self.assertEqual(self.request("PUT","/authenticator-vault",browser,{"revision":0,"items":[]})[0],409)
+        self.assertEqual(self.request("PUT","/authenticator-vault",browser,{"revision":1,"items":["otpauth://totp/A"]})[0],400)
+        self.assertEqual(self.request("GET","/authenticator-vault",browser)[1]["items"],[item])
+        # pAutofill reads phone health with its Browser autofill token; a phone's token can't.
+        self.assertIn("checked_in_at",self.request("GET","/otp/health",browser)[1]["phones"][0])
+        self.assertEqual(self.request("GET","/otp/health",upload)[0],401)
+        req=Request(self.base+"/otp/events",headers={"Authorization":"Bearer "+browser})
+        with urlopen(req,timeout=8) as stream:
+            def frame():
+                lines=[]
+                while True:
+                    line=stream.readline()
+                    if not line.strip(): return lines
+                    lines.append(line.strip())
+            self.assertEqual(frame(),[b"event: ready",b"data: 1"])
+            temporary=dict(msg,id=uuid.uuid4().hex)
+            self.assertEqual(self.request("POST","/messages",upload,temporary)[0],201)
+            self.assertEqual(frame(),[b"event: arrival",b"data: 1"])
+            self.assertEqual(self.request("DELETE","/messages/"+temporary["id"],owner)[0],204)
+            self.cli("manage","access","revoke","browser")
+            self.assertEqual(self.request("GET","/otp/recent",browser)[0],401)
+
+    def check_messages(self, upload, msg):
+        self.assertEqual(self.request("POST","/messages",upload,msg)[0],201)
+        self.assertEqual(self.request("POST","/messages",upload,msg)[0],200)
+        contact = "a" * 64
+        second = dict(msg, id=uuid.uuid4().hex, contact_id=contact.upper())
+        self.assertEqual(self.request("POST","/messages",upload,second)[0],201)
+        self.assertEqual(self.request("POST","/messages",upload,dict(second,contact_id=contact))[0],200)
+        self.assertEqual(self.request("POST","/messages",upload,dict(second,contact_id="b"*64))[0],409)
+        self.assertEqual(self.request("POST","/messages",upload,dict(second,id=uuid.uuid4().hex))[0],201)
+        self.assertEqual(self.request("POST","/messages",upload,dict(second,contact_id="invalid"))[0],422)
+        return contact, second
+
+    def check_attachments(self, upload, owner, msg):
+        # Attachments: sealed like messages, stored after their message and deleted with it.
+        sealed=msg["body"]
+        third=dict(msg, id=uuid.uuid4().hex)
+        self.assertEqual(self.request("POST","/messages",upload,third)[0],201)
+        photo="/messages/"+third["id"]+"/attachments/0"
+        self.assertEqual(self.request("PUT",photo,upload,{"envelope":sealed})[0],204)
+        self.assertEqual(self.request("PUT","/messages/"+uuid.uuid4().hex+"/attachments/0",upload,{"envelope":sealed})[0],404)
+        self.assertEqual(self.request("PUT","/messages/"+third["id"]+"/attachments/10",upload,{"envelope":sealed})[0],422)
+        self.assertEqual(self.request("PUT",photo,upload,{"envelope":"not base64"})[0],422)
+        self.assertEqual(self.request("GET",photo,upload)[0],401)
+        self.assertEqual(self.request("GET",photo,owner)[1],{"envelope":sealed})
+        big=base64.b64encode(os.urandom(1_200_000)).decode()
+        self.assertEqual(self.request("PUT","/messages/"+third["id"]+"/attachments/1",owner,{"envelope":big})[0],204)
+        self.assertEqual(self.request("DELETE","/messages/"+third["id"],owner)[0],204)
+        self.assertEqual(self.request("GET",photo,owner)[0],404)
+
+    def check_phone_health(self, upload, owner):
+        # Phone health: when the phone last sent, checked in, or missed a text the Mac saw.
+        health=self.request("GET","/health",owner)[1]
+        self.assertIsNotNone(health["phones"][0]["last_message_at"])
+        self.assertIsNone(health["phones"][0]["checked_in_at"])
+        self.assertEqual(self.request("POST","/checkin",owner)[0],401)
+        self.assertEqual(self.request("POST","/checkin",upload)[0],204)
+        self.assertEqual(self.request("GET","/health",upload)[0],401)
+        self.assertEqual(self.request("POST","/health/missed",upload)[0],401)
+        self.assertEqual(self.request("POST","/health/missed",owner)[0],204)
+        health=self.request("GET","/health",owner)[1]
+        self.assertIsNotNone(health["phones"][0]["checked_in_at"])
+        self.assertIsNotNone(health["missed_at"])
+        self.assertGreater(health["recent_messages_7d"],0)
+
+    def check_autofill_connect(self, owner):
+        # Autofill connect: only an extension can ask, and only an approved grant comes back, once.
+        self.assertEqual(self.request("POST","/autofill/connect",owner)[0],403)
+        asked=json.load(urlopen(Request(self.base+"/autofill/connect",method="POST",headers={"Origin":"chrome-extension://abc"})))
+        self.assertEqual(asked["status"],"waiting")
+        check=lambda origin: urlopen(Request(self.base+"/autofill/connect/"+asked["id"],headers={"Origin":origin}))
+        self.assertEqual(json.load(check("chrome-extension://abc"))["status"],"waiting")
+        with self.assertRaises(HTTPError): check("chrome-extension://other")
+        with sqlite3.connect(self.db) as db:
+            db.execute("UPDATE autofill_requests SET status='approved', grant=? WHERE id=?",(json.dumps({"token":"t"*64}),asked["id"]))
+        db.close()
+        self.assertEqual(json.load(check("chrome-extension://abc"))["grant"]["token"],"t"*64)
+        with self.assertRaises(HTTPError): check("chrome-extension://abc")
+
+    def check_chats(self, upload, owner, msg):
+        # Chats and reactions: sealed, linked by opaque IDs, and listed with their messages.
+        sealed=msg["body"]
+        chat="c"*32
+        self.assertEqual(self.request("PUT","/chats/"+chat,upload,{"envelope":sealed})[0],204)
+        self.assertEqual(self.request("PUT","/chats/short",upload,{"envelope":sealed})[0],422)
+        self.assertEqual(self.request("GET","/chats",upload)[0],401)
+        self.assertEqual([c["id"] for c in self.request("GET","/chats",owner)[1]["chats"]],[chat])
+        grouped=dict(msg, id=uuid.uuid4().hex, chat_id=chat.upper())
+        self.assertEqual(self.request("POST","/messages",upload,grouped)[0],201)
+        self.assertEqual(self.request("POST","/messages",upload,dict(msg, id=uuid.uuid4().hex, chat_id="zz"))[0],422)
+        tap="/messages/"+grouped["id"]+"/reactions/"+uuid.uuid4().hex
+        self.assertEqual(self.request("PUT",tap,upload,{"envelope":sealed})[0],204)
+        self.assertEqual(self.request("PUT","/messages/"+uuid.uuid4().hex+"/reactions/"+uuid.uuid4().hex,upload,{"envelope":sealed})[0],404)
+        self.assertEqual(self.request("PUT","/messages/"+grouped["id"]+"/attachments/0",upload,{"envelope":sealed})[0],204)
+        listed=self.request("GET","/messages?chat="+chat,owner)[1]["messages"]
+        self.assertEqual(len(listed),1)
+        self.assertEqual((listed[0]["chat_id"],listed[0]["attachments"],[r["envelope"] for r in listed[0]["reactions"]]),(chat,1,[sealed]))
+        self.assertEqual(self.request("GET","/messages?chat=bad",owner)[0],400)
+        self.assertEqual(self.request("DELETE",tap,upload)[0],204)
+        self.assertEqual(self.request("DELETE",tap,upload)[0],404)
+        self.assertNotIn("reactions",self.request("GET","/messages?chat="+chat,owner)[1]["messages"][0])
+        self.assertEqual(self.request("DELETE","/messages/"+grouped["id"],owner)[0],204)
+
+    def check_contact_cards(self, upload, owner, msg, contact, second):
+        # Contact cards: the phone is asked for one until it sends a fresh copy.
+        envelope = msg["body"]
+        self.assertEqual(self.request("POST","/messages",upload,dict(second,id=uuid.uuid4().hex)),(201,{"contact_card":"wanted"}))
+        card = "/contacts/"+contact+"/card"
+        self.assertEqual(self.request("PUT",card,upload,{"envelope":envelope})[0],204)
+        self.assertEqual(self.request("GET","/contacts/cards",upload)[0],401)
+        cards = self.request("GET","/contacts/cards",owner)[1]["cards"]
+        self.assertEqual([(c["contact_id"],c["phone_card"],c["manual_card"]) for c in cards],[(contact,envelope,None)])
+        self.assertEqual(self.request("POST","/messages",upload,dict(second,id=uuid.uuid4().hex)),(201,{}))
+        self.assertEqual(self.request("PUT",card,owner,{"envelope":envelope})[0],204)
+        self.assertEqual(self.request("GET","/contacts/cards",owner)[1]["cards"][0]["manual_card"],envelope)
+        self.assertEqual(self.request("PUT",card,owner,{"envelope":None})[0],204)
+        self.assertIsNone(self.request("GET","/contacts/cards",owner)[1]["cards"][0]["manual_card"])
+        self.assertEqual(self.request("PUT",card,upload,{"envelope":None})[0],422)
+        self.assertEqual(self.request("PUT","/contacts/"+"A"*64+"/card",upload,{"envelope":envelope})[0],422)
+        self.assertEqual(self.request("PUT",card,upload,{"envelope":"not base64"})[0],422)
+        self.assertEqual(self.request("PUT",card,"wrong"*13,{"envelope":envelope})[0],401)
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT id FROM contacts").fetchall(),[(contact,)])
+            self.assertEqual(db.execute("SELECT count(*) FROM message_contacts").fetchone(),(4,))
+        db.close()
+
+    def check_message_status(self, upload, owner, msg, path):
+        self.assertEqual(self.request("GET","/messages",upload)[0],401)
+        self.assertEqual(self.request("PATCH",path,owner,{"starred":True})[0],204)
+        self.assertTrue(self.request("GET",path,owner)[1]["starred"])
+        # Read status, per message and in bulk, separate from the star.
+        self.assertFalse(self.request("GET",path,owner)[1]["read"])
+        self.assertEqual(self.request("PATCH",path,owner,{"read":True})[0],204)
+        self.assertEqual(self.request("GET",path,owner)[1],dict(self.request("GET",path,owner)[1],read=True,starred=True))
+        self.assertEqual(self.request("PATCH",path,owner,{"read":False})[0],204)
+        self.assertFalse(self.request("GET",path,owner)[1]["read"])
+        self.assertEqual(self.request("POST","/messages/read",owner,{"ids":[msg["id"]]})[0],204)
+        self.assertTrue(self.request("GET",path,owner)[1]["read"])
+        self.assertEqual(self.request("POST","/messages/read",upload,{"ids":[msg["id"]]})[0],401)
+        self.assertEqual(self.request("POST","/messages/read",owner,{"ids":[]})[0],400)
+        self.assertEqual(self.request("PATCH",path,owner,{})[0],422)
+        self.assertEqual(self.request("GET","/messages?limit=1",owner)[1]["messages"][0]["body"],msg["body"])
+
+    def check_outbox(self, upload, owner):
+        # Outbox: anyone with the owner token queues; only the owner claims and reports.
+        self.assertEqual(self.request("POST","/outbox",upload,{"to":"+15550100","body":"Hi"})[0],401)
+        self.assertEqual(self.request("POST","/outbox",owner,{"to":"","body":"Hi"})[0],422)
+        status, queued = self.request("POST","/outbox",owner,{"to":"+15550100","body":"Hi"})
+        self.assertEqual((status, queued["status"]),(202,"queued"))
+        claimed = self.request("POST","/outbox/claim",owner)[1]["messages"]
+        self.assertEqual(claimed,[{"id":queued["id"],"to":"+15550100","body":"Hi"}])
+        self.assertEqual(self.request("POST","/outbox/claim",owner)[1]["messages"],[])
+        result = "/outbox/"+queued["id"]+"/result"
+        self.assertEqual(self.request("POST",result,owner,{"status":"maybe"})[0],422)
+        self.assertEqual(self.request("POST",result,owner,{"status":"sent"})[0],204)
+        self.assertEqual(self.request("POST",result,owner,{"status":"sent"})[0],409)
+        self.assertEqual(self.request("GET","/outbox/"+queued["id"],owner)[1]["status"],"sent")
+
+    def check_phone_outbox(self, upload, owner):
+        # A paired phone (pSMS for Android) claims and reports with its upload token.
+        # Its claim can wait: it returns as soon as a text is queued.
+        self.assertEqual(self.request("POST","/outbox/claim","x"*64)[0],401)
+        import threading
+        import time as clock
+        began = clock.time()
+        self.assertEqual(self.request("POST","/outbox/claim?wait=1",upload)[1]["messages"],[])
+        self.assertGreaterEqual(clock.time()-began,0.9)
+        held = {}
+        waiter = threading.Thread(target=lambda: held.update(got=self.request("POST","/outbox/claim?wait=4",upload)))
+        began = clock.time(); waiter.start(); clock.sleep(0.5)
+        phoned = self.request("POST","/outbox",owner,{"to":"+15550100","body":"From the phone"})[1]
+        waiter.join()
+        self.assertLess(clock.time()-began,3)
+        self.assertEqual(held["got"][1]["messages"],[{"id":phoned["id"],"to":"+15550100","body":"From the phone"}])
+        self.assertEqual(self.request("POST","/outbox/"+phoned["id"]+"/result",upload,{"status":"sent"})[0],204)
+        with sqlite3.connect(self.db) as db:
+            db.execute("DELETE FROM outbox WHERE id=?",(phoned["id"],))
+        db.close()
+
+    def check_scheduled_texts(self, owner):
+        # Scheduled texts wait in the queue until they are due.
+        import time as clock
+        later = self.request("POST","/outbox",owner,{"to":"+15550100","body":"Later","send_at":int(clock.time())+7200})[1]
+        self.assertEqual(self.request("GET","/outbox/"+later["id"],owner)[1]["send_at"],later["send_at"])
+        self.assertEqual(self.request("POST","/outbox/claim",owner)[1]["messages"],[])
+        self.assertEqual(self.request("POST","/outbox",owner,{"to":"+15550100","body":"Hi","send_at":int(clock.time())+400*86400})[0],422)
+        due = self.request("POST","/outbox",owner,{"to":"+15550100","body":"Due","send_at":int(clock.time())-5})[1]
+        self.assertIsNone(due["send_at"])
+        self.assertEqual([m["id"] for m in self.request("POST","/outbox/claim",owner)[1]["messages"]],[due["id"]])
+        self.assertEqual(self.request("POST","/outbox/"+due["id"]+"/result",owner,{"status":"sent"})[0],204)
+        with sqlite3.connect(self.db) as db:
+            db.execute("DELETE FROM outbox WHERE id IN (?,?)",(later["id"],due["id"]))
+        db.close()
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT body FROM outbox").fetchone(),(None,))
+        db.close()
+
     def test_service(self):
         upload, owner = secrets.token_hex(32),secrets.token_hex(32)
         self.env.update(PSMS_TOKEN=upload,PSMS_OWNER_TOKEN=owner)
@@ -81,223 +324,18 @@ class ArchiveTest(unittest.TestCase):
                 raw=dict(id=uuid.uuid4().hex,sender="example",body="test")
                 msg=dict(raw,sender="papamo:encrypted:v1",body=base64.b64encode(secrets.token_bytes(48)).decode())
                 path="/messages/"+msg["id"]
-                api = self.cli("manage","access","create","api","--days","7")
-                url = "https://127.0.0.1:1/original"
-                status, created = self.request("POST","/webhooks",api,{"url":url})
-                self.assertEqual(status, 201)
-                resource = "/webhooks/" + created["id"]
-                expected = {"id":created["id"], "url":url}
-                self.assertEqual(self.request("GET",resource,api), (200,expected))
-                self.assertIn(expected,self.request("GET","/webhooks",api)[1]["webhooks"])
-                self.assertEqual(self.request("PATCH",resource,upload,{"url":url})[0],401)
-                self.assertEqual(self.request("PATCH",resource,api,{"url":"http://example.org"})[0],400)
-                expected["url"] = url + "/new"
-                self.assertEqual(self.request("PATCH",resource,api,{"url":expected["url"]}), (200,expected))
-                self.assertEqual(self.request("GET",resource,api), (200,expected))
-                self.assertEqual(self.request("DELETE",resource,api)[0],204)
-                self.assertEqual(self.request("GET",resource,api)[0],404)
-                self.assertEqual(self.request("PATCH",resource,api,{"url":url})[0],404)
-                hooks = []
-                for target in ("first","second"):
-                    response, hook = self.request("POST","/webhooks",owner,{"url":f"https://127.0.0.1:1/{target}"})
-                    self.assertEqual(response,201)
-                    self.assertNotIn(hook["token"],(upload,owner))
-                    hooks.append(hook)
-                self.assertNotEqual(hooks[0]["token"],hooks[1]["token"])
-                listing = self.request("GET","/webhooks",owner)[1]["webhooks"]
-                self.assertTrue(all(set(h)=={"id","url"} for h in listing))
-                for hook in hooks:
-                    for method,resource,payload in (("GET","/contacts",None),("POST","/messages",msg),("POST","/webhooks/"+hooks[1]["id"]+"/rotate",None)):
-                        self.assertEqual(self.request(method,resource,hook["token"],payload)[0],401)
-                rotated = self.request("POST","/webhooks/"+hooks[0]["id"]+"/rotate",owner)[1]
-                self.assertNotEqual(rotated["token"],hooks[0]["token"])
-                self.assertEqual(self.request("POST","/messages",upload,raw)[0],422)
-                self.assertEqual(self.request("POST","/messages","wrong",msg)[0],401)
-                browser=self.cli("manage","access","create","browser","--days","7")
-                for invalid in ("wrong",upload,owner):
-                    self.assertEqual(self.request("GET","/otp/events",invalid)[0],401)
-                # pAutofill's authenticator vault: ciphertext only, behind the browser token.
-                for invalid in ("wrong",upload,owner):
-                    self.assertEqual(self.request("GET","/authenticator-vault",invalid)[0],401)
-                status,vault=self.request("GET","/authenticator-vault",browser)
-                self.assertEqual((status,vault["revision"],vault["items"]),(200,0,[]))
-                item="A"*40
-                self.assertEqual(self.request("PUT","/authenticator-vault",browser,{"revision":0,"items":[item]})[0],204)
-                self.assertEqual(self.request("PUT","/authenticator-vault",browser,{"revision":0,"items":[]})[0],409)
-                self.assertEqual(self.request("PUT","/authenticator-vault",browser,{"revision":1,"items":["otpauth://totp/A"]})[0],400)
-                self.assertEqual(self.request("GET","/authenticator-vault",browser)[1]["items"],[item])
-                # pAutofill reads phone health with its Browser autofill token; a phone's token can't.
-                self.assertIn("checked_in_at",self.request("GET","/otp/health",browser)[1]["phones"][0])
-                self.assertEqual(self.request("GET","/otp/health",upload)[0],401)
-                req=Request(self.base+"/otp/events",headers={"Authorization":"Bearer "+browser})
-                with urlopen(req,timeout=8) as stream:
-                    def frame():
-                        lines=[]
-                        while True:
-                            line=stream.readline()
-                            if not line.strip(): return lines
-                            lines.append(line.strip())
-                    self.assertEqual(frame(),[b"event: ready",b"data: 1"])
-                    temporary=dict(msg,id=uuid.uuid4().hex)
-                    self.assertEqual(self.request("POST","/messages",upload,temporary)[0],201)
-                    self.assertEqual(frame(),[b"event: arrival",b"data: 1"])
-                    self.assertEqual(self.request("DELETE","/messages/"+temporary["id"],owner)[0],204)
-                    self.cli("manage","access","revoke","browser")
-                    self.assertEqual(self.request("GET","/otp/recent",browser)[0],401)
-                self.assertEqual(self.request("POST","/messages",upload,msg)[0],201)
-                self.assertEqual(self.request("POST","/messages",upload,msg)[0],200)
-                contact = "a" * 64
-                second = dict(msg, id=uuid.uuid4().hex, contact_id=contact.upper())
-                self.assertEqual(self.request("POST","/messages",upload,second)[0],201)
-                self.assertEqual(self.request("POST","/messages",upload,dict(second,contact_id=contact))[0],200)
-                self.assertEqual(self.request("POST","/messages",upload,dict(second,contact_id="b"*64))[0],409)
-                self.assertEqual(self.request("POST","/messages",upload,dict(second,id=uuid.uuid4().hex))[0],201)
-                self.assertEqual(self.request("POST","/messages",upload,dict(second,contact_id="invalid"))[0],422)
-                # Attachments: sealed like messages, stored after their message and deleted with it.
-                sealed=msg["body"]
-                third=dict(msg, id=uuid.uuid4().hex)
-                self.assertEqual(self.request("POST","/messages",upload,third)[0],201)
-                photo="/messages/"+third["id"]+"/attachments/0"
-                self.assertEqual(self.request("PUT",photo,upload,{"envelope":sealed})[0],204)
-                self.assertEqual(self.request("PUT","/messages/"+uuid.uuid4().hex+"/attachments/0",upload,{"envelope":sealed})[0],404)
-                self.assertEqual(self.request("PUT","/messages/"+third["id"]+"/attachments/10",upload,{"envelope":sealed})[0],422)
-                self.assertEqual(self.request("PUT",photo,upload,{"envelope":"not base64"})[0],422)
-                self.assertEqual(self.request("GET",photo,upload)[0],401)
-                self.assertEqual(self.request("GET",photo,owner)[1],{"envelope":sealed})
-                big=base64.b64encode(os.urandom(1_200_000)).decode()
-                self.assertEqual(self.request("PUT","/messages/"+third["id"]+"/attachments/1",owner,{"envelope":big})[0],204)
-                self.assertEqual(self.request("DELETE","/messages/"+third["id"],owner)[0],204)
-                self.assertEqual(self.request("GET",photo,owner)[0],404)
-                # Phone health: when the phone last sent, checked in, or missed a text the Mac saw.
-                health=self.request("GET","/health",owner)[1]
-                self.assertIsNotNone(health["phones"][0]["last_message_at"])
-                self.assertIsNone(health["phones"][0]["checked_in_at"])
-                self.assertEqual(self.request("POST","/checkin",owner)[0],401)
-                self.assertEqual(self.request("POST","/checkin",upload)[0],204)
-                self.assertEqual(self.request("GET","/health",upload)[0],401)
-                self.assertEqual(self.request("POST","/health/missed",upload)[0],401)
-                self.assertEqual(self.request("POST","/health/missed",owner)[0],204)
-                health=self.request("GET","/health",owner)[1]
-                self.assertIsNotNone(health["phones"][0]["checked_in_at"])
-                self.assertIsNotNone(health["missed_at"])
-                self.assertGreater(health["recent_messages_7d"],0)
-                # Autofill connect: only an extension can ask, and only an approved grant comes back, once.
-                self.assertEqual(self.request("POST","/autofill/connect",owner)[0],403)
-                asked=json.load(urlopen(Request(self.base+"/autofill/connect",method="POST",headers={"Origin":"chrome-extension://abc"})))
-                self.assertEqual(asked["status"],"waiting")
-                check=lambda origin: urlopen(Request(self.base+"/autofill/connect/"+asked["id"],headers={"Origin":origin}))
-                self.assertEqual(json.load(check("chrome-extension://abc"))["status"],"waiting")
-                with self.assertRaises(HTTPError): check("chrome-extension://other")
-                with sqlite3.connect(self.db) as db:
-                    db.execute("UPDATE autofill_requests SET status='approved', grant=? WHERE id=?",(json.dumps({"token":"t"*64}),asked["id"]))
-                db.close()
-                self.assertEqual(json.load(check("chrome-extension://abc"))["grant"]["token"],"t"*64)
-                with self.assertRaises(HTTPError): check("chrome-extension://abc")
-                # Chats and reactions: sealed, linked by opaque IDs, and listed with their messages.
-                chat="c"*32
-                self.assertEqual(self.request("PUT","/chats/"+chat,upload,{"envelope":sealed})[0],204)
-                self.assertEqual(self.request("PUT","/chats/short",upload,{"envelope":sealed})[0],422)
-                self.assertEqual(self.request("GET","/chats",upload)[0],401)
-                self.assertEqual([c["id"] for c in self.request("GET","/chats",owner)[1]["chats"]],[chat])
-                grouped=dict(msg, id=uuid.uuid4().hex, chat_id=chat.upper())
-                self.assertEqual(self.request("POST","/messages",upload,grouped)[0],201)
-                self.assertEqual(self.request("POST","/messages",upload,dict(msg, id=uuid.uuid4().hex, chat_id="zz"))[0],422)
-                tap="/messages/"+grouped["id"]+"/reactions/"+uuid.uuid4().hex
-                self.assertEqual(self.request("PUT",tap,upload,{"envelope":sealed})[0],204)
-                self.assertEqual(self.request("PUT","/messages/"+uuid.uuid4().hex+"/reactions/"+uuid.uuid4().hex,upload,{"envelope":sealed})[0],404)
-                self.assertEqual(self.request("PUT","/messages/"+grouped["id"]+"/attachments/0",upload,{"envelope":sealed})[0],204)
-                listed=self.request("GET","/messages?chat="+chat,owner)[1]["messages"]
-                self.assertEqual(len(listed),1)
-                self.assertEqual((listed[0]["chat_id"],listed[0]["attachments"],[r["envelope"] for r in listed[0]["reactions"]]),(chat,1,[sealed]))
-                self.assertEqual(self.request("GET","/messages?chat=bad",owner)[0],400)
-                self.assertEqual(self.request("DELETE",tap,upload)[0],204)
-                self.assertEqual(self.request("DELETE",tap,upload)[0],404)
-                self.assertNotIn("reactions",self.request("GET","/messages?chat="+chat,owner)[1]["messages"][0])
-                self.assertEqual(self.request("DELETE","/messages/"+grouped["id"],owner)[0],204)
-                # Contact cards: the phone is asked for one until it sends a fresh copy.
-                envelope = msg["body"]
-                self.assertEqual(self.request("POST","/messages",upload,dict(second,id=uuid.uuid4().hex)),(201,{"contact_card":"wanted"}))
-                card = "/contacts/"+contact+"/card"
-                self.assertEqual(self.request("PUT",card,upload,{"envelope":envelope})[0],204)
-                self.assertEqual(self.request("GET","/contacts/cards",upload)[0],401)
-                cards = self.request("GET","/contacts/cards",owner)[1]["cards"]
-                self.assertEqual([(c["contact_id"],c["phone_card"],c["manual_card"]) for c in cards],[(contact,envelope,None)])
-                self.assertEqual(self.request("POST","/messages",upload,dict(second,id=uuid.uuid4().hex)),(201,{}))
-                self.assertEqual(self.request("PUT",card,owner,{"envelope":envelope})[0],204)
-                self.assertEqual(self.request("GET","/contacts/cards",owner)[1]["cards"][0]["manual_card"],envelope)
-                self.assertEqual(self.request("PUT",card,owner,{"envelope":None})[0],204)
-                self.assertIsNone(self.request("GET","/contacts/cards",owner)[1]["cards"][0]["manual_card"])
-                self.assertEqual(self.request("PUT",card,upload,{"envelope":None})[0],422)
-                self.assertEqual(self.request("PUT","/contacts/"+"A"*64+"/card",upload,{"envelope":envelope})[0],422)
-                self.assertEqual(self.request("PUT",card,upload,{"envelope":"not base64"})[0],422)
-                self.assertEqual(self.request("PUT",card,"wrong"*13,{"envelope":envelope})[0],401)
-                with sqlite3.connect(self.db) as db:
-                    self.assertEqual(db.execute("SELECT id FROM contacts").fetchall(),[(contact,)])
-                    self.assertEqual(db.execute("SELECT count(*) FROM message_contacts").fetchone(),(4,))
-                db.close()
-                self.assertEqual(self.request("GET","/messages",upload)[0],401)
-                self.assertEqual(self.request("PATCH",path,owner,{"starred":True})[0],204)
-                self.assertTrue(self.request("GET",path,owner)[1]["starred"])
-                # Read status, per message and in bulk, separate from the star.
-                self.assertFalse(self.request("GET",path,owner)[1]["read"])
-                self.assertEqual(self.request("PATCH",path,owner,{"read":True})[0],204)
-                self.assertEqual(self.request("GET",path,owner)[1],dict(self.request("GET",path,owner)[1],read=True,starred=True))
-                self.assertEqual(self.request("PATCH",path,owner,{"read":False})[0],204)
-                self.assertFalse(self.request("GET",path,owner)[1]["read"])
-                self.assertEqual(self.request("POST","/messages/read",owner,{"ids":[msg["id"]]})[0],204)
-                self.assertTrue(self.request("GET",path,owner)[1]["read"])
-                self.assertEqual(self.request("POST","/messages/read",upload,{"ids":[msg["id"]]})[0],401)
-                self.assertEqual(self.request("POST","/messages/read",owner,{"ids":[]})[0],400)
-                self.assertEqual(self.request("PATCH",path,owner,{})[0],422)
-                self.assertEqual(self.request("GET","/messages?limit=1",owner)[1]["messages"][0]["body"],msg["body"])
-                # Outbox: anyone with the owner token queues; only the owner claims and reports.
-                self.assertEqual(self.request("POST","/outbox",upload,{"to":"+15550100","body":"Hi"})[0],401)
-                self.assertEqual(self.request("POST","/outbox",owner,{"to":"","body":"Hi"})[0],422)
-                status, queued = self.request("POST","/outbox",owner,{"to":"+15550100","body":"Hi"})
-                self.assertEqual((status, queued["status"]),(202,"queued"))
-                claimed = self.request("POST","/outbox/claim",owner)[1]["messages"]
-                self.assertEqual(claimed,[{"id":queued["id"],"to":"+15550100","body":"Hi"}])
-                self.assertEqual(self.request("POST","/outbox/claim",owner)[1]["messages"],[])
-                result = "/outbox/"+queued["id"]+"/result"
-                self.assertEqual(self.request("POST",result,owner,{"status":"maybe"})[0],422)
-                self.assertEqual(self.request("POST",result,owner,{"status":"sent"})[0],204)
-                self.assertEqual(self.request("POST",result,owner,{"status":"sent"})[0],409)
-                self.assertEqual(self.request("GET","/outbox/"+queued["id"],owner)[1]["status"],"sent")
-                # A paired phone (pSMS for Android) claims and reports with its upload token.
-                # Its claim can wait: it returns as soon as a text is queued.
-                self.assertEqual(self.request("POST","/outbox/claim","x"*64)[0],401)
-                import threading
-                import time as clock
-                began = clock.time()
-                self.assertEqual(self.request("POST","/outbox/claim?wait=1",upload)[1]["messages"],[])
-                self.assertGreaterEqual(clock.time()-began,0.9)
-                held = {}
-                waiter = threading.Thread(target=lambda: held.update(got=self.request("POST","/outbox/claim?wait=4",upload)))
-                began = clock.time(); waiter.start(); clock.sleep(0.5)
-                phoned = self.request("POST","/outbox",owner,{"to":"+15550100","body":"From the phone"})[1]
-                waiter.join()
-                self.assertLess(clock.time()-began,3)
-                self.assertEqual(held["got"][1]["messages"],[{"id":phoned["id"],"to":"+15550100","body":"From the phone"}])
-                self.assertEqual(self.request("POST","/outbox/"+phoned["id"]+"/result",upload,{"status":"sent"})[0],204)
-                with sqlite3.connect(self.db) as db:
-                    db.execute("DELETE FROM outbox WHERE id=?",(phoned["id"],))
-                db.close()
-                # Scheduled texts wait in the queue until they are due.
-                import time as clock
-                later = self.request("POST","/outbox",owner,{"to":"+15550100","body":"Later","send_at":int(clock.time())+7200})[1]
-                self.assertEqual(self.request("GET","/outbox/"+later["id"],owner)[1]["send_at"],later["send_at"])
-                self.assertEqual(self.request("POST","/outbox/claim",owner)[1]["messages"],[])
-                self.assertEqual(self.request("POST","/outbox",owner,{"to":"+15550100","body":"Hi","send_at":int(clock.time())+400*86400})[0],422)
-                due = self.request("POST","/outbox",owner,{"to":"+15550100","body":"Due","send_at":int(clock.time())-5})[1]
-                self.assertIsNone(due["send_at"])
-                self.assertEqual([m["id"] for m in self.request("POST","/outbox/claim",owner)[1]["messages"]],[due["id"]])
-                self.assertEqual(self.request("POST","/outbox/"+due["id"]+"/result",owner,{"status":"sent"})[0],204)
-                with sqlite3.connect(self.db) as db:
-                    db.execute("DELETE FROM outbox WHERE id IN (?,?)",(later["id"],due["id"]))
-                db.close()
-                with sqlite3.connect(self.db) as db:
-                    self.assertEqual(db.execute("SELECT body FROM outbox").fetchone(),(None,))
-                db.close()
+                self.check_webhooks(upload, owner, msg)
+                self.check_browser_access(upload, owner, raw, msg)
+                contact, second = self.check_messages(upload, msg)
+                self.check_attachments(upload, owner, msg)
+                self.check_phone_health(upload, owner)
+                self.check_autofill_connect(owner)
+                self.check_chats(upload, owner, msg)
+                self.check_contact_cards(upload, owner, msg, contact, second)
+                self.check_message_status(upload, owner, msg, path)
+                self.check_outbox(upload, owner)
+                self.check_phone_outbox(upload, owner)
+                self.check_scheduled_texts(owner)
                 self.assertEqual(self.request("DELETE",path,owner)[0],204)
                 self.assertEqual(self.request("GET",path,owner)[0],404)
                 self.assertEqual(self.request("POST","/messages",upload,msg)[0],410)

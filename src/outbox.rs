@@ -275,10 +275,14 @@ async fn devices_only(
     }
     next.run(request).await
 }
-fn device_routes(prefix: &str, archive: Archive) -> Router {
+/// Queueing a text and following it, for the owner and for paired devices.
+fn queue_routes(prefix: &str) -> Router<Archive> {
     Router::new()
         .route(&format!("{prefix}/outbox"), post(queue))
         .route(&format!("{prefix}/outbox/{{id}}"), get(status))
+}
+fn device_routes(prefix: &str, archive: Archive) -> Router {
+    queue_routes(prefix)
         .layer(axum::extract::DefaultBodyLimit::max(16 * 1024))
         .layer(axum::middleware::from_fn_with_state(
             archive.clone(),
@@ -288,10 +292,8 @@ fn device_routes(prefix: &str, archive: Archive) -> Router {
 }
 
 pub fn routes(prefix: &str, archive: Archive) -> Router<Archive> {
-    Router::new()
-        .route(&format!("{prefix}/outbox"), post(queue))
+    queue_routes(prefix)
         .route(&format!("{prefix}/outbox/claim"), post(claim))
-        .route(&format!("{prefix}/outbox/{{id}}"), get(status))
         .route(&format!("{prefix}/outbox/{{id}}/result"), post(result))
         .with_state(archive)
 }
