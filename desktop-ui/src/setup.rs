@@ -134,7 +134,8 @@ impl Dashboard {
         }
         self.db.query_row("SELECT coalesce(max(rowid),0) FROM messages WHERE sender IN ('papamo:encrypted:v1','papamo:openpgp:v1')",[],|r|r.get(0)).unwrap_or(0)
     }
-    pub fn setup_view(&self, cx: &mut Context<Self>) -> Div {
+    /// The setup steps, with the current one marked.
+    fn setup_steps(&self, cx: &mut Context<Self>) -> Div {
         let steps = [
             "Sign in",
             "Choose storage",
@@ -151,7 +152,7 @@ impl Dashboard {
             .bg(self.color(0xf0f3f8))
             .border_r_1()
             .border_color(self.color(0xd9dfe7))
-            .child(img(self.logo.clone()).size(px(48.)))
+            .child(self.mark(48.))
             .child(self.heading("Connect Messages"));
         for (i, label) in steps.iter().enumerate() {
             let active = i == self.step as usize;
@@ -183,6 +184,10 @@ impl Dashboard {
                     .child((*label).to_string()),
             );
         }
+        side
+    }
+    /// What the current step asks for.
+    fn setup_card(&self, cx: &mut Context<Self>) -> Div {
         let mut card = div()
             .v_flex()
             .max_w(px(520.))
@@ -212,33 +217,42 @@ impl Dashboard {
             .child("Send a test message to your phone, then check that it reached your Papamo account.")
             .child(button("verify-hosted","Check hosted archive").disabled(self.form.busy).on_click(cx.listener(|s,_,w,cx|s.check_hosted(w,cx))));
             }
-            _ => {
-                let received = self.newest() > self.baseline;
-                card=card.child(self.heading(if received{"A message arrived"}else{"Try a test message"}))
+            _ => card = self.delivery_check(card, cx),
+        }
+        card
+    }
+    /// The last step: whether a message has arrived since pairing.
+    fn delivery_check(&self, card: Div, cx: &mut Context<Self>) -> Div {
+        let received = self.newest() > self.baseline;
+        card.child(self.heading(if received{"A message arrived"}else{"Try a test message"}))
         .child(if received{"This archive received an encrypted upload since pairing. Use your recovery key to unlock its contents in the inbox."}else{"Have another phone send you a text matching your automation. This screen checks for new encrypted uploads automatically."})
         .child(div().child(button("done",if received{"Open inbox"}else{"Check for a message"}).primary().on_click(cx.listener(|s,_,_,cx|{
            if s.newest()>s.baseline{s.finish(cx)}else{s.notice="Waiting for a new encrypted upload. Check the endpoint and the phone automation.".into();cx.notify()}
-        }))));
-            }
-        }
+        }))))
+    }
+    pub fn setup_view(&self, cx: &mut Context<Self>) -> Div {
         let footer = div().h_flex().child(
             button("later", "Set up later")
                 .disabled(self.form.busy)
                 .ghost()
                 .on_click(cx.listener(|s, _, _, cx| s.finish(cx))),
         );
-        div().h_flex().size_full().child(side).child(
-            div()
-                .flex_1()
-                .id("setup-body")
-                .overflow_y_scroll()
-                .v_flex()
-                .items_center()
-                .p_6()
-                .gap_5()
-                .child(card)
-                .child(footer),
-        )
+        div()
+            .h_flex()
+            .size_full()
+            .child(self.setup_steps(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .id("setup-body")
+                    .overflow_y_scroll()
+                    .v_flex()
+                    .items_center()
+                    .p_6()
+                    .gap_5()
+                    .child(self.setup_card(cx))
+                    .child(footer),
+            )
     }
     fn hook_status(&self) -> Option<String> {
         let mut p = self.path.as_os_str().to_owned();

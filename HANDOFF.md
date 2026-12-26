@@ -347,3 +347,7 @@ client. Team inbox permissions never unlock a personal password vault. A
 remembered SMS key only restores messages. Health history is encrypted per
 browser and daily checks require an unlocked, visible page. The website's
 hosting limits still need a staging check for large encrypted requests.
+
+## Opening animation
+
+The desktop app opens with the pVault mark, which shrinks onto the logo on the screen below or opens like a vault door (`desktop-ui/src/opening.rs`). A click skips it. Settings, opening at login and reduced motion leave it out. The website plays its own version on `/vault`. The CLI, MCP server and web inbox have no app window to open, so they don't have one.

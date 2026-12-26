@@ -253,6 +253,8 @@ fn dashboard(
     let form = connect::Form::new(&startup.db, &endpoint, window, cx);
     let show_request = startup.show_request.clone();
     let screen = startup.screen();
+    let landing = opening::Landing::default();
+    let still = startup.settings || login::launched_at_login();
     let s = Dashboard {
         vault: Default::default(),
         form,
@@ -322,6 +324,8 @@ fn dashboard(
             ImageFormat::Png,
             include_bytes!("../../assets/psms-mark.png").to_vec(),
         )),
+        opening: cx.new(|_| opening::Opening::new(landing.clone(), still)),
+        landing,
         data_version: startup.data_version,
         cards: Default::default(),
         card_open: false,

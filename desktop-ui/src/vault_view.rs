@@ -311,7 +311,7 @@ impl Dashboard {
             .py_2()
             .border_b_1()
             .border_color(self.color(0xd3d8df))
-            .child(img(self.logo.clone()).size(px(26.)))
+            .child(self.mark(26.))
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
@@ -927,7 +927,7 @@ impl Dashboard {
     }
     fn welcome(&self, centered: Div, cx: &mut Context<Self>) -> Div {
         centered
-            .child(img(self.logo.clone()).size(px(82.)))
+            .child(self.mark(82.))
             .child(self.heading("Welcome to pVault"))
             .child(
                 div()

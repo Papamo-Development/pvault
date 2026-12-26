@@ -22,6 +22,7 @@ mod mac_contacts;
 mod mac_messages;
 #[path = "../../src/onboard.rs"]
 mod onboard;
+mod opening;
 mod otp;
 #[path = "../../src/recovery.rs"]
 mod recovery;
@@ -161,6 +162,8 @@ struct Dashboard {
     folder: Option<PathBuf>,
     baseline: i64,
     logo: Arc<Image>,
+    opening: Entity<opening::Opening>,
+    landing: opening::Landing,
     data_version: i64,
     /// Decrypted contact cards for the unlocked archive, keyed by contact ID.
     cards: std::collections::HashMap<String, cards::Entry>,
@@ -216,7 +219,54 @@ fn button(id: &'static str, label: &'static str) -> Button {
     };
     b.icon(icon)
 }
+/// Whether a conversation's title or readable text contains the search, given in lower case.
+fn thread_matches(t: &Thread, query: &str) -> bool {
+    query.is_empty()
+        || t.title.to_lowercase().contains(query)
+        || t.items
+            .iter()
+            .any(|m| !m.locked && m.text.to_lowercase().contains(query))
+}
+/// A conversation's initials and the start of its newest message.
+fn thread_summary(t: &Thread) -> (String, String) {
+    let m = &t.items[0];
+    if m.locked {
+        return ("•".into(), "Unlock to read".into());
+    }
+    let initials = t
+        .title
+        .split_whitespace()
+        .take(2)
+        .filter_map(|s| s.chars().next())
+        .collect();
+    let words = m.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    (initials, words.chars().take(120).collect())
+}
 impl Dashboard {
+    /// The app's mark. The opening animation lands on the largest one on screen.
+    fn mark(&self, side: f32) -> Div {
+        let landing = self.landing.clone();
+        div()
+            .relative()
+            .flex_none()
+            .size(px(side))
+            .child(img(self.logo.clone()).size(px(side)))
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        if landing
+                            .get()
+                            .is_none_or(|b| b.size.width < bounds.size.width)
+                        {
+                            landing.set(Some(bounds));
+                        }
+                    },
+                    |_, _, _, _| (),
+                )
+                .absolute()
+                .inset_0(),
+            )
+    }
     /// Installs the downloaded update and restarts pSMS.
     fn apply_update(&mut self, cx: &mut Context<Self>) {
         let Some(selected) = self.update.clone() else {
@@ -846,119 +896,10 @@ impl Dashboard {
             .gap_1();
         let mut shown = 0;
         for (i, t) in self.threads.iter().enumerate() {
-            if !query.is_empty()
-                && !t.title.to_lowercase().contains(&query)
-                && !t
-                    .items
-                    .iter()
-                    .any(|m| !m.locked && m.text.to_lowercase().contains(&query))
-            {
-                continue;
+            if thread_matches(t, &query) {
+                shown += 1;
+                list = list.child(self.conversation_row(i, t, cx));
             }
-            shown += 1;
-            let m = &t.items[0];
-            let selected = self.selected.as_ref() == Some(&t.key);
-            let initials = if m.locked {
-                "•".into()
-            } else {
-                t.title
-                    .split_whitespace()
-                    .take(2)
-                    .filter_map(|s| s.chars().next())
-                    .collect::<String>()
-            };
-            let preview: String = if m.locked {
-                "Unlock to read".into()
-            } else {
-                m.text
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .chars()
-                    .take(120)
-                    .collect()
-            };
-            let unread = t.items.iter().any(|m| !m.read && !m.locked);
-            let when = m.when.clone();
-            let key = t.key.clone();
-            let entry = t.contact.as_ref().and_then(|c| self.cards.get(c));
-            let name = entry
-                .map(|e| e.card.name.clone())
-                .filter(|n| !n.is_empty())
-                .unwrap_or_else(|| t.title.clone());
-            list = list.child(
-                div()
-                    .id(("conversation", i))
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .pl_1()
-                    .pr_3()
-                    .py_2()
-                    .rounded_lg()
-                    .cursor_pointer()
-                    .bg(if selected {
-                        rgb(0x0a7cff)
-                    } else {
-                        self.color(0xf1f3f6)
-                    })
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.selected = Some(key.clone());
-                        s.composing = false;
-                        s.show(Screen::Inbox, cx)
-                    }))
-                    .child(
-                        // Unread conversations get a blue dot, as in Messages.
-                        div()
-                            .flex_shrink_0()
-                            .size(px(8.))
-                            .rounded_full()
-                            .when(unread && !selected, |d| d.bg(rgb(0x0a7cff))),
-                    )
-                    .child(self.avatar(entry, initials, 40., selected))
-                    .child(
-                        div()
-                            .v_flex()
-                            .min_w_0()
-                            .flex_1()
-                            .child(
-                                div()
-                                    .h_flex()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(self.color(if selected {
-                                                0xfffffe
-                                            } else {
-                                                INK
-                                            }))
-                                            .child(name),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_xs()
-                                            .text_color(self.color(if selected {
-                                                0xe6efff
-                                            } else {
-                                                MUTED
-                                            }))
-                                            .child(when),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .line_clamp(2)
-                                    .text_color(self.color(if selected { 0xe6efff } else { MUTED }))
-                                    .child(preview),
-                            ),
-                    ),
-            );
         }
         if shown == 0 {
             list = list.child(div().p_3().child(self.caption(if query.is_empty() {
@@ -975,63 +916,7 @@ impl Dashboard {
             .bg(self.color(0xf1f3f6))
             .border_r_1()
             .border_color(self.color(0xd3d8df))
-            .child(
-                div()
-                    .v_flex()
-                    .p_4()
-                    .gap_3()
-                    .child(
-                        div()
-                            .h_flex()
-                            .items_center()
-                            .gap_2()
-                            .child(img(self.logo.clone()).size(px(30.)))
-                            .child(self.heading("Messages"))
-                            .when(
-                                replies::SUPPORTED && self.session_key.is_some() && !self.external,
-                                |row| {
-                                    row.child(div().flex_1()).child(
-                                        Button::new("new-message")
-                                            .icon(IconName::Plus)
-                                            .ghost()
-                                            .tooltip("New message")
-                                            .on_click(cx.listener(|s, _, window, cx| {
-                                                s.composing = true;
-                                                s.card_open = false;
-                                                s.new_to.update(cx, |i, cx| {
-                                                    i.set_value("", window, cx);
-                                                    i.focus(window, cx);
-                                                });
-                                                cx.notify()
-                                            })),
-                                    )
-                                },
-                            ),
-                    )
-                    .child(Input::new(&self.search))
-                    .child(
-                        div()
-                            .h_flex()
-                            .gap_2()
-                            .child(
-                                button(
-                                    "filter",
-                                    if self.starred {
-                                        "Starred only"
-                                    } else {
-                                        "All messages"
-                                    },
-                                )
-                                .on_click(cx.listener(|s, _, _, cx| s.toggle_filter(cx))),
-                            )
-                            .child(button("refresh", "Refresh").ghost().on_click(cx.listener(
-                                |s, _, _, cx| {
-                                    s.refresh();
-                                    cx.notify()
-                                },
-                            ))),
-                    ),
-            )
+            .child(self.sidebar_header(cx))
             .child(list)
             .child(
                 div()
@@ -1073,6 +958,141 @@ impl Dashboard {
                             .ghost()
                             .on_click(cx.listener(|s, _, _, cx| s.show(Screen::Settings, cx)))
                     }),
+            )
+    }
+    /// One conversation in the sidebar.
+    fn conversation_row(&self, i: usize, t: &Thread, cx: &mut Context<Self>) -> impl IntoElement {
+        let (initials, preview) = thread_summary(t);
+        let m = &t.items[0];
+        let selected = self.selected.as_ref() == Some(&t.key);
+        let unread = t.items.iter().any(|m| !m.read && !m.locked);
+        let when = m.when.clone();
+        let key = t.key.clone();
+        let entry = t.contact.as_ref().and_then(|c| self.cards.get(c));
+        let name = entry
+            .map(|e| e.card.name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| t.title.clone());
+        div()
+            .id(("conversation", i))
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .pl_1()
+            .pr_3()
+            .py_2()
+            .rounded_lg()
+            .cursor_pointer()
+            .bg(if selected {
+                rgb(0x0a7cff)
+            } else {
+                self.color(0xf1f3f6)
+            })
+            .on_click(cx.listener(move |s, _, _, cx| {
+                s.selected = Some(key.clone());
+                s.composing = false;
+                s.show(Screen::Inbox, cx)
+            }))
+            .child(
+                // Unread conversations get a blue dot, as in Messages.
+                div()
+                    .flex_shrink_0()
+                    .size(px(8.))
+                    .rounded_full()
+                    .when(unread && !selected, |d| d.bg(rgb(0x0a7cff))),
+            )
+            .child(self.avatar(entry, initials, 40., selected))
+            .child(
+                div()
+                    .v_flex()
+                    .min_w_0()
+                    .flex_1()
+                    .child(
+                        div()
+                            .h_flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(self.color(if selected { 0xfffffe } else { INK }))
+                                    .child(name),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .text_color(self.color(if selected { 0xe6efff } else { MUTED }))
+                                    .child(when),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .line_clamp(2)
+                            .text_color(self.color(if selected { 0xe6efff } else { MUTED }))
+                            .child(preview),
+                    ),
+            )
+    }
+    /// The app's mark, the search field and the filters above the conversations.
+    fn sidebar_header(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .v_flex()
+            .p_4()
+            .gap_3()
+            .child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(self.mark(30.))
+                    .child(self.heading("Messages"))
+                    .when(
+                        replies::SUPPORTED && self.session_key.is_some() && !self.external,
+                        |row| {
+                            row.child(div().flex_1()).child(
+                                Button::new("new-message")
+                                    .icon(IconName::Plus)
+                                    .ghost()
+                                    .tooltip("New message")
+                                    .on_click(cx.listener(|s, _, window, cx| {
+                                        s.composing = true;
+                                        s.card_open = false;
+                                        s.new_to.update(cx, |i, cx| {
+                                            i.set_value("", window, cx);
+                                            i.focus(window, cx);
+                                        });
+                                        cx.notify()
+                                    })),
+                            )
+                        },
+                    ),
+            )
+            .child(Input::new(&self.search))
+            .child(
+                div()
+                    .h_flex()
+                    .gap_2()
+                    .child(
+                        button(
+                            "filter",
+                            if self.starred {
+                                "Starred only"
+                            } else {
+                                "All messages"
+                            },
+                        )
+                        .on_click(cx.listener(|s, _, _, cx| s.toggle_filter(cx))),
+                    )
+                    .child(button("refresh", "Refresh").ghost().on_click(cx.listener(
+                        |s, _, _, cx| {
+                            s.refresh();
+                            cx.notify()
+                        },
+                    ))),
             )
     }
     fn avatar(
@@ -2205,7 +2225,7 @@ impl Dashboard {
             .justify_center()
             .gap_3()
             .p_5()
-            .child(img(self.logo.clone()).size(px(60.)))
+            .child(self.mark(60.))
             .child(self.heading(if self.starred {
                 "No starred messages"
             } else {
@@ -2464,6 +2484,7 @@ impl Render for Dashboard {
         let open = self.workspace_open();
         let layout = self.workspace_layout(window, cx);
         let mut root = div()
+            .relative()
             .v_flex()
             .size_full()
             .bg(self.color(0xffffff))
@@ -2499,7 +2520,7 @@ impl Render for Dashboard {
                     .child(self.notice.clone()),
             )
         }
-        root
+        root.child(self.opening.clone())
     }
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {

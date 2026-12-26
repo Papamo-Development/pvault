@@ -32,7 +32,7 @@ impl Dashboard {
                     .w_full()
                     .p_5()
                     .gap_3()
-                    .child(img(self.logo.clone()).size(px(46.)))
+                    .child(self.mark(46.))
                     .child(self.heading("Unlock your Papamo account"))
                     .child(self.papamo_choice(cx))
                     .child(self.caption("Enter your 24 recovery words. They stay on this device."))
