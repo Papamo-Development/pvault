@@ -161,11 +161,8 @@ async fn finish(path: &Path, target: &Target, journal: &Journal) -> Result<bool>
     fs::remove_file(sidecar(path, ".migration.json"))?;
     Ok(true)
 }
-pub async fn switch(path: &Path, engine: Engine, file: &Path) -> Result<()> {
-    let file = file.canonicalize()?;
-    let target = Target::load(engine, &file)?;
-    target.verify().await?;
-    let _guard = lock(path)?;
+/// Refuses to switch while the service runs or an external archive is already selected.
+fn check_switchable(path: &Path) -> Result<()> {
     if crate::daemon::running_address(path)
         .map_err(|_| "could not check local service")?
         .is_some()
@@ -175,40 +172,49 @@ pub async fn switch(path: &Path, engine: Engine, file: &Path) -> Result<()> {
     if sidecar(path, ".storage.json").try_exists()? {
         return Err("an external archive is already selected".into());
     }
+    Ok(())
+}
+/// Finishes an interrupted migration whose copy was committed. False means start again.
+async fn resume(path: &Path, target: &Target, engine: Engine, file: &Path) -> Result<bool> {
     let journal_path = sidecar(path, ".migration.json");
-    let staging = sidecar(path, ".migration.settings");
-    if journal_path.try_exists()? {
-        let journal: Journal = serde_json::from_slice(&fs::read(&journal_path)?)?;
-        if journal.selection.engine != engine || journal.selection.connection_file != file {
-            return Err("resume with the original migration destination".into());
-        }
-        if finish(path, &target, &journal).await? {
-            println!("Verified and resumed the pending migration.");
-            return Ok(());
-        }
-        fs::remove_file(&journal_path)?;
+    if !journal_path.try_exists()? {
+        return Ok(false);
     }
-    let mut c = target.open().await?;
-    target.schema(c.as_mut()).await?;
-    let mut db = if path.try_exists()? {
-        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?
-    } else {
-        Connection::open_in_memory()?
-    };
-    let src = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let migrated = src.table_exists(None, "messages")?;
-    let state = sidecar(path, ".settings.sqlite3");
-
-    if state.try_exists()? {
-        return Err("existing settings database requires review before switching".into());
+    let journal: Journal = serde_json::from_slice(&fs::read(&journal_path)?)?;
+    if journal.selection.engine != engine || journal.selection.connection_file != file {
+        return Err("resume with the original migration destination".into());
     }
-    let stage_dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let working = tempfile::NamedTempFile::new_in(stage_dir)?;
-    // Only configuration is retained locally. Copy control tables explicitly.
-    let prefs = Connection::open(working.path())?;
+    if finish(path, target, &journal).await? {
+        println!("Verified and resumed the pending migration.");
+        return Ok(true);
+    }
+    fs::remove_file(&journal_path)?;
+    Ok(false)
+}
+fn copy_table(src: &Connection, prefs: &Connection, table: &str) -> Result<()> {
+    let create: String = src.query_row(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name=?1",
+        [table],
+        |r| r.get(0),
+    )?;
+    prefs.execute_batch(&create)?;
+    let mut stmt = src.prepare(&format!("SELECT * FROM {table}"))?;
+    let columns = stmt.column_count();
+    let sql = format!(
+        "INSERT INTO {table} VALUES({})",
+        vec!["?"; columns].join(",")
+    );
+    let mut items = stmt.query([])?;
+    while let Some(row) = items.next()? {
+        let vals = (0..columns)
+            .map(|i| row.get::<_, rusqlite::types::Value>(i))
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        prefs.execute(&sql, rusqlite::params_from_iter(vals))?;
+    }
+    Ok(())
+}
+/// Only configuration is retained locally. Copy control tables explicitly.
+fn copy_settings(src: &Connection, prefs: &Connection) -> Result<()> {
     for table in [
         "local_credentials",
         "desktop_setup",
@@ -222,30 +228,14 @@ pub async fn switch(path: &Path, engine: Engine, file: &Path) -> Result<()> {
         "sync_schedule",
         "sync_queue",
     ] {
-        if !src.table_exists(None, table)? {
-            continue;
-        }
-        let create: String = src.query_row(
-            "SELECT sql FROM sqlite_master WHERE type='table' AND name=?1",
-            [table],
-            |r| r.get(0),
-        )?;
-        prefs.execute_batch(&create)?;
-        let mut stmt = src.prepare(&format!("SELECT * FROM {table}"))?;
-        let columns = stmt.column_count();
-        let sql = format!(
-            "INSERT INTO {table} VALUES({})",
-            vec!["?"; columns].join(",")
-        );
-        let mut items = stmt.query([])?;
-        while let Some(row) = items.next()? {
-            let vals = (0..columns)
-                .map(|i| row.get::<_, rusqlite::types::Value>(i))
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            prefs.execute(&sql, rusqlite::params_from_iter(vals))?;
+        if src.table_exists(None, table)? {
+            copy_table(src, prefs, table)?;
         }
     }
-    drop(prefs);
+    Ok(())
+}
+/// Starts the destination transaction and takes the unused archive, returning its identity.
+async fn claim(c: &mut dyn Network) -> Result<String> {
     c.begin().await?;
     c.exec(
         "UPDATE psms_archive SET revision=revision+1 WHERE id=1",
@@ -253,104 +243,190 @@ pub async fn switch(path: &Path, engine: Engine, file: &Path) -> Result<()> {
     )
     .await?;
     let initial = rows(
-        c.as_mut(),
+        c,
         "SELECT instance_id FROM psms_archive WHERE id=1 AND revision=1",
         vec![],
     )
     .await?;
-    let previous = initial
+    Ok(initial
         .first()
         .and_then(|r| r["instance_id"].as_str())
         .ok_or("destination is already in use; choose a fresh database")?
-        .to_owned();
-    let mut max_position = 1;
-    if migrated {
-        if src.table_exists(None, "replicated_messages")? {
-            let contact = if src.table_exists(None, "replicated_message_contacts")? {
-                "(SELECT contact_id FROM replicated_message_contacts c WHERE c.region=m.region AND c.message_id=m.id)"
-            } else {
-                "NULL"
-            };
-            copy_rows(&src,c.as_mut(),"psms_replicas",&["id","region","message_id","position_id","revision","provider","body","archived_at","starred","contact_id"],&format!("SELECT region || '/' || id,region,id,rowid,revision,sender,body,archived_at,starred,{contact} FROM replicated_messages m")).await?;
-        }
-        if src.table_exists(None, "replicated_contacts")? {
-            copy_rows(&src,c.as_mut(),"psms_replica_contacts",&["id","region","contact_id","first_seen_at","last_seen_at"],"SELECT region || '/' || id,region,id,first_seen_at,last_seen_at FROM replicated_contacts").await?;
-        }
-        if src.table_exists(None, "contacts")? {
-            copy_rows(
-                &src,
-                c.as_mut(),
-                "psms_contacts",
-                &["id", "first_seen_at", "last_seen_at"],
-                "SELECT id,first_seen_at,last_seen_at FROM contacts",
-            )
-            .await?;
-        }
-        let cid = if src.table_exists(None, "message_contacts")? {
-            "(SELECT contact_id FROM message_contacts WHERE message_id=m.id)"
+        .to_owned())
+}
+async fn copy_replicas(src: &Connection, c: &mut dyn Network) -> Result<()> {
+    if src.table_exists(None, "replicated_messages")? {
+        let contact = if src.table_exists(None, "replicated_message_contacts")? {
+            "(SELECT contact_id FROM replicated_message_contacts c WHERE c.region=m.region AND c.message_id=m.id)"
         } else {
             "NULL"
         };
-        let (flags, join) = if src.table_exists(None, "message_flags")? {
-            (
-                "coalesce(f.starred,0)",
-                "LEFT JOIN message_flags f ON f.message_id=m.id",
-            )
-        } else {
-            ("0", "")
-        };
-        copy_rows(&src,c.as_mut(),"psms_messages",&["id","position_id","provider","body","archived_at","starred","contact_id"],&format!("SELECT m.id,m.rowid,m.sender,m.body,m.archived_at,{flags},{cid} FROM messages m {join}")).await?;
-        if src.table_exists(None, "deleted_messages")? {
-            copy_rows(
-                &src,
-                c.as_mut(),
-                "psms_tombstones",
-                &["id"],
-                "SELECT id FROM deleted_messages",
-            )
-            .await?;
-        }
-        max_position = src.query_row(
-            "SELECT max(1,coalesce(max(rowid),0)) FROM messages",
+        copy_rows(src,c,"psms_replicas",&["id","region","message_id","position_id","revision","provider","body","archived_at","starred","contact_id"],&format!("SELECT region || '/' || id,region,id,rowid,revision,sender,body,archived_at,starred,{contact} FROM replicated_messages m")).await?;
+    }
+    if src.table_exists(None, "replicated_contacts")? {
+        copy_rows(src,c,"psms_replica_contacts",&["id","region","contact_id","first_seen_at","last_seen_at"],"SELECT region || '/' || id,region,id,first_seen_at,last_seen_at FROM replicated_contacts").await?;
+    }
+    Ok(())
+}
+async fn copy_contacts(src: &Connection, c: &mut dyn Network) -> Result<()> {
+    if src.table_exists(None, "contacts")? {
+        copy_rows(
+            src,
+            c,
+            "psms_contacts",
+            &["id", "first_seen_at", "last_seen_at"],
+            "SELECT id,first_seen_at,last_seen_at FROM contacts",
+        )
+        .await?;
+    }
+    Ok(())
+}
+async fn copy_tombstones(src: &Connection, c: &mut dyn Network) -> Result<()> {
+    if src.table_exists(None, "deleted_messages")? {
+        copy_rows(
+            src,
+            c,
+            "psms_tombstones",
+            &["id"],
+            "SELECT id FROM deleted_messages",
+        )
+        .await?;
+    }
+    Ok(())
+}
+async fn copy_messages(src: &Connection, c: &mut dyn Network) -> Result<()> {
+    let cid = if src.table_exists(None, "message_contacts")? {
+        "(SELECT contact_id FROM message_contacts WHERE message_id=m.id)"
+    } else {
+        "NULL"
+    };
+    let (flags, join) = if src.table_exists(None, "message_flags")? {
+        (
+            "coalesce(f.starred,0)",
+            "LEFT JOIN message_flags f ON f.message_id=m.id",
+        )
+    } else {
+        ("0", "")
+    };
+    copy_rows(
+        src,
+        c,
+        "psms_messages",
+        &[
+            "id",
+            "position_id",
+            "provider",
+            "body",
+            "archived_at",
+            "starred",
+            "contact_id",
+        ],
+        &format!(
+            "SELECT m.id,m.rowid,m.sender,m.body,m.archived_at,{flags},{cid} FROM messages m {join}"
+        ),
+    )
+    .await?;
+    Ok(())
+}
+/// The highest position the source archive has handed out.
+fn last_position(src: &Connection) -> Result<i64> {
+    let mut max_position: i64 = src.query_row(
+        "SELECT max(1,coalesce(max(rowid),0)) FROM messages",
+        [],
+        |r| r.get(0),
+    )?;
+    if src.table_exists(None, "replicated_messages")? {
+        max_position = max_position.max(src.query_row(
+            "SELECT coalesce(max(rowid),0) FROM replicated_messages",
+            [],
+            |r| r.get::<_, i64>(0),
+        )?);
+    }
+    if src.table_exists(None, "sync_queue")? {
+        let old_sequence: i64 = src.query_row(
+            "SELECT coalesce(max(seq),0) FROM sqlite_sequence WHERE name='sync_queue'",
             [],
             |r| r.get(0),
         )?;
-        if src.table_exists(None, "replicated_messages")? {
-            max_position = max_position.max(src.query_row(
-                "SELECT coalesce(max(rowid),0) FROM replicated_messages",
-                [],
-                |r| r.get::<_, i64>(0),
-            )?);
-        }
-        if src.table_exists(None, "sync_queue")? {
-            let old_sequence: i64 = src.query_row(
-                "SELECT coalesce(max(seq),0) FROM sqlite_sequence WHERE name='sync_queue'",
-                [],
-                |r| r.get(0),
-            )?;
-            max_position = max_position.max(old_sequence);
-        }
-        for table in ["messages", "deleted_messages"] {
-            if src.table_exists(None, table)? {
-                let mut stmt = src.prepare(&format!("SELECT id FROM {table} ORDER BY rowid"))?;
-                for id in stmt.query_map([], |r| r.get::<_, String>(0))? {
-                    max_position += 1;
-                    c.exec(
-                        "INSERT INTO psms_events(revision,message_id,event_type) VALUES(?,?,?)",
-                        vec![max_position.into(), arg(&id?), arg("migration")],
-                    )
-                    .await?;
-                }
+        max_position = max_position.max(old_sequence);
+    }
+    Ok(max_position)
+}
+/// Records one event for each copied message and returns the last revision used.
+async fn record_events(
+    src: &Connection,
+    c: &mut dyn Network,
+    mut max_position: i64,
+) -> Result<i64> {
+    for table in ["messages", "deleted_messages"] {
+        if src.table_exists(None, table)? {
+            let mut stmt = src.prepare(&format!("SELECT id FROM {table} ORDER BY rowid"))?;
+            for id in stmt.query_map([], |r| r.get::<_, String>(0))? {
+                max_position += 1;
+                c.exec(
+                    "INSERT INTO psms_events(revision,message_id,event_type) VALUES(?,?,?)",
+                    vec![max_position.into(), arg(&id?), arg("migration")],
+                )
+                .await?;
             }
         }
     }
+    Ok(max_position)
+}
+async fn open_destination(target: &Target) -> Result<Box<dyn Network>> {
+    let mut c = target.open().await?;
+    target.schema(c.as_mut()).await?;
+    Ok(c)
+}
+fn open_source(path: &Path) -> Result<Connection> {
+    Ok(if path.try_exists()? {
+        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?
+    } else {
+        Connection::open_in_memory()?
+    })
+}
+/// Copies the retained settings into a new private file beside the archive.
+fn stage_settings(path: &Path, src: &Connection) -> Result<tempfile::NamedTempFile> {
+    if sidecar(path, ".settings.sqlite3").try_exists()? {
+        return Err("existing settings database requires review before switching".into());
+    }
+    let stage_dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let working = tempfile::NamedTempFile::new_in(stage_dir)?;
+    copy_settings(src, &Connection::open(working.path())?)?;
+    Ok(working)
+}
+/// Copies the archive in the open destination transaction and returns its final revision.
+async fn copy_archive(src: &Connection, c: &mut dyn Network) -> Result<i64> {
+    copy_replicas(src, c).await?;
+    copy_contacts(src, c).await?;
+    copy_messages(src, c).await?;
+    copy_tombstones(src, c).await?;
+    record_events(src, c, last_position(src)?).await
+}
+/// Copies everything into the destination transaction and returns the journal to commit with.
+async fn fill(
+    src: &Connection,
+    c: &mut dyn Network,
+    engine: Engine,
+    file: PathBuf,
+) -> Result<Journal> {
+    let migrated = src.table_exists(None, "messages")?;
+    let previous = claim(c).await?;
+    let max_position = if migrated {
+        copy_archive(src, c).await?
+    } else {
+        1
+    };
     let instance = uuid::Uuid::new_v4().to_string();
     c.exec(
         "UPDATE psms_archive SET revision=?,instance_id=? WHERE id=1",
         vec![max_position.into(), arg(&instance)],
     )
     .await?;
-    let journal = Journal {
+    Ok(Journal {
         selection: Selection {
             engine,
             connection_file: file,
@@ -358,17 +434,50 @@ pub async fn switch(path: &Path, engine: Engine, file: &Path) -> Result<()> {
         },
         previous_instance: previous,
         revision: max_position,
-    };
-    working.as_file().sync_all()?;
-    working.persist(&staging)?;
-    write_json(&journal_path, &journal)?;
-    c.commit().await?;
-    if !finish(path, &target, &journal).await? {
-        return Err("could not confirm commit; repeat storage switch".into());
+    })
+}
+pub async fn switch(path: &Path, engine: Engine, file: &Path) -> Result<()> {
+    let file = file.canonicalize()?;
+    let target = Target::load(engine, &file)?;
+    target.verify().await?;
+    let _guard = lock(path)?;
+    check_switchable(path)?;
+    if resume(path, &target, engine, &file).await? {
+        return Ok(());
     }
-    src.commit()?;
+    copy_and_select(path, &target, engine, file).await?;
     println!(
-        "Destination committed and verified on a new connection. Start pSMS and verify /readyz before retiring the previous SQLite archive. The source file was retained."
+        "Destination committed and verified on a new connection. Start pVault and verify /readyz before retiring the previous SQLite archive. The source file was retained."
     );
     Ok(())
+}
+/// Holds the source archive's write lock until the committed copy is verified and selected.
+async fn copy_and_select(
+    path: &Path,
+    target: &Target,
+    engine: Engine,
+    file: PathBuf,
+) -> Result<()> {
+    let mut c = open_destination(target).await?;
+    let mut db = open_source(path)?;
+    let src = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let working = stage_settings(path, &src)?;
+    let journal = fill(&src, c.as_mut(), engine, file).await?;
+    stage_files(path, working, &journal)?;
+    c.commit().await?;
+    confirm(path, target, &journal).await?;
+    src.commit()?;
+    Ok(())
+}
+async fn confirm(path: &Path, target: &Target, journal: &Journal) -> Result<()> {
+    if !finish(path, target, journal).await? {
+        return Err("could not confirm commit; repeat storage switch".into());
+    }
+    Ok(())
+}
+/// Writes the staged settings and then the journal, so an interrupted commit can resume.
+fn stage_files(path: &Path, working: tempfile::NamedTempFile, journal: &Journal) -> Result<()> {
+    working.as_file().sync_all()?;
+    working.persist(sidecar(path, ".migration.settings"))?;
+    write_json(&sidecar(path, ".migration.json"), journal)
 }

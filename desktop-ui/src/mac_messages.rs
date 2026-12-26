@@ -100,7 +100,7 @@ pub fn set_mode(db: &Connection, mode: Mode) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 pub fn access_hint() -> String {
-    "pSMS needs Full Disk Access to read Messages. Open System Settings → Privacy & Security → Full Disk Access, turn on pSMS, then try again.".into()
+    "pVault needs Full Disk Access to read Messages. Open System Settings → Privacy & Security → Full Disk Access, turn on pVault, then try again.".into()
 }
 
 pub fn chat_db_path() -> Option<PathBuf> {

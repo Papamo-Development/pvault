@@ -30,6 +30,9 @@ pub struct Status {
     pub error: Option<String>,
 }
 
+/// `Relay::check` reached the inbox, but the key opens none of its messages.
+pub const WRONG_KEY: &str = "Those recovery words don't open this inbox.";
+
 #[cfg(target_os = "macos")]
 fn keychain_write(account: &str, secret: &str) -> Result<(), &'static str> {
     use std::io::Write;
@@ -44,7 +47,7 @@ fn keychain_write(account: &str, secret: &str) -> Result<(), &'static str> {
     let hex: String = secret.bytes().map(|b| format!("{b:02x}")).collect();
     writeln!(
         child.stdin.take().ok_or("Could not open the Keychain.")?,
-        "add-generic-password -U -s {SERVICE} -a {account} -l \"pSMS reply relay\" -X {hex}"
+        "add-generic-password -U -s {SERVICE} -a {account} -l \"pVault reply relay\" -X {hex}"
     )
     .map_err(|_| "Could not open the Keychain.")?;
     match child.wait() {
@@ -72,7 +75,7 @@ fn keychain_delete(account: &str) {
 }
 #[cfg(not(target_os = "macos"))]
 fn keychain_write(_: &str, _: &str) -> Result<(), &'static str> {
-    Err("Replying from anywhere needs pSMS for Mac.")
+    Err("Replying from anywhere needs pVault for Mac.")
 }
 #[cfg(not(target_os = "macos"))]
 fn keychain_read(_: &str) -> Option<String> {
@@ -183,7 +186,7 @@ impl Relay {
                 .iter()
                 .any(|b| crate::archive::decrypt(key, b).is_some())
         {
-            return Err("Those recovery words don't open this inbox.".into());
+            return Err(WRONG_KEY.into());
         }
         Ok(relay)
     }

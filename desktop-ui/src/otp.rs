@@ -491,7 +491,7 @@ mod platform {
         #[cfg(target_os = "windows")]
         {
             // A Windows toast, with the contact's photo as its circle image when there is one.
-            let script = "param($t, $b, $p) [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] > $null; $e = [System.Security.SecurityElement]; $img = ''; if ($p) { $img = '<image placement=\"appLogoOverride\" hint-crop=\"circle\" src=\"' + $e::Escape($p) + '\"/>' }; $x = New-Object Windows.Data.Xml.Dom.XmlDocument; $x.LoadXml('<toast><visual><binding template=\"ToastGeneric\">' + $img + '<text>' + $e::Escape($t) + '</text><text>' + $e::Escape($b) + '</text></binding></visual></toast>'); [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('pSMS').Show([Windows.UI.Notifications.ToastNotification]::new($x))";
+            let script = "param($t, $b, $p) [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] > $null; $e = [System.Security.SecurityElement]; $img = ''; if ($p) { $img = '<image placement=\"appLogoOverride\" hint-crop=\"circle\" src=\"' + $e::Escape($p) + '\"/>' }; $x = New-Object Windows.Data.Xml.Dom.XmlDocument; $x.LoadXml('<toast><visual><binding template=\"ToastGeneric\">' + $img + '<text>' + $e::Escape($t) + '</text><text>' + $e::Escape($b) + '</text></binding></visual></toast>'); [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('pVault').Show([Windows.UI.Notifications.ToastNotification]::new($x))";
             let photo = photo.map(|p| p.display().to_string()).unwrap_or_default();
             let _ = std::process::Command::new("powershell")
                 .args([
@@ -509,7 +509,7 @@ mod platform {
         #[cfg(not(target_os = "windows"))]
         {
             let mut cmd = std::process::Command::new("notify-send");
-            cmd.arg("--app-name=pSMS");
+            cmd.arg("--app-name=pVault");
             if let Some(p) = photo {
                 cmd.arg("--icon").arg(p);
             }

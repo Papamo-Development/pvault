@@ -99,7 +99,8 @@ ALTER TABLE plans ADD COLUMN IF NOT EXISTS max_phones integer CHECK (max_phones 
 ALTER TABLE plans ADD COLUMN IF NOT EXISTS replies boolean NOT NULL DEFAULT true;
 ALTER TABLE plans ADD COLUMN IF NOT EXISTS autofill boolean NOT NULL DEFAULT true;
 ALTER TABLE plans ADD COLUMN IF NOT EXISTS sort integer NOT NULL DEFAULT 0;
-UPDATE plans SET sort=0, max_phones=3, perks=ARRAY['Your latest 100 encrypted messages; the oldest unstarred ones make room for new texts','Up to 3 phones','Reply from anywhere with pSMS for Mac','Contact cards, read status and stars','Browser autofill for one-time codes','100 API calls every 30 minutes'] WHERE id='free' AND perks='{}';
+UPDATE plans SET sort=0, max_phones=3, perks=ARRAY['Your latest 100 encrypted messages; the oldest unstarred ones make room for new texts','Up to 3 phones','Reply from anywhere with pVault for Mac','Contact cards, read status and stars','Browser autofill for one-time codes','100 API calls every 30 minutes'] WHERE id='free' AND perks='{}';
+UPDATE plans SET perks=array_replace(perks,'Reply from anywhere with pSMS for Mac','Reply from anywhere with pVault for Mac') WHERE id='free';
 UPDATE plans SET sort=1, monthly_price_cents=300, price_label='Coming soon', perks=ARRAY['Unlimited messages, kept until you delete them','Unlimited phones and Macs','Unlimited API calls','Webhooks when a text arrives','Everything in Free'] WHERE id='plus' AND perks='{}';
 UPDATE plans SET sort=2, price_label='Contact us', perks=ARRAY['Everything in Plus','Team inboxes for shared numbers','Custom retention and data residency','Priority support'] WHERE id='enterprise' AND perks='{}';
 -- Plus features for self-hosted archives and teams.

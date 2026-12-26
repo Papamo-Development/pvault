@@ -20,20 +20,45 @@ impl Dashboard {
             .is_some()
     }
     pub(super) fn cloud_unlock_view(&self, cx: &mut Context<Self>) -> Div {
-        div().v_flex().size_full().justify_center().items_center().child(
-            div().v_flex().max_w(px(452.)).w_full().p_5().gap_3()
-            .child(img(self.logo.clone()).size(px(46.)))
-            .child(self.heading("Unlock your Papamo account"))
-            .child(self.papamo_choice(cx))
-            .child(self.caption("Enter the same 24 recovery words you use for pSMS. They stay on this device and unlock your passwords, authenticators and messages."))
-            .child(Input::new(&self.key))
-            .child(div().h_flex().flex_wrap().gap_2()
-                .child(Button::new("unlock-sync").primary().label("Unlock and sync").on_click(cx.listener(|s,_,w,cx|{
-                    let words=Zeroizing::new(s.key.read(cx).value().to_string());
-                    s.unlock_cloud(words,w,cx);
-                })))
-                .child(Button::new("cloud-kit").label("Open recovery kit…").on_click(cx.listener(|s,_,w,cx|s.unlock_with_kit(w,cx)))))
-        )
+        div()
+            .v_flex()
+            .size_full()
+            .justify_center()
+            .items_center()
+            .child(
+                div()
+                    .v_flex()
+                    .max_w(px(452.))
+                    .w_full()
+                    .p_5()
+                    .gap_3()
+                    .child(img(self.logo.clone()).size(px(46.)))
+                    .child(self.heading("Unlock your Papamo account"))
+                    .child(self.papamo_choice(cx))
+                    .child(self.caption("Enter your 24 recovery words. They stay on this device."))
+                    .child(Input::new(&self.key))
+                    .child(
+                        div()
+                            .h_flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                Button::new("unlock-sync")
+                                    .primary()
+                                    .label("Unlock and sync")
+                                    .on_click(cx.listener(|s, _, w, cx| {
+                                        let words =
+                                            Zeroizing::new(s.key.read(cx).value().to_string());
+                                        s.unlock_cloud(words, w, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("cloud-kit")
+                                    .label("Open recovery kit…")
+                                    .on_click(cx.listener(|s, _, w, cx| s.unlock_with_kit(w, cx))),
+                            ),
+                    ),
+            )
     }
     pub(crate) fn unlock_cloud(
         &mut self,

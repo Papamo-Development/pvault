@@ -29,41 +29,19 @@ pub async fn discover(path: &Path) -> Result<Option<String>, Failure> {
             .flatten(),
     )
 }
-pub async fn configure(
-    path: &Path,
-    provider: String,
-    host: String,
-    mut credential: String,
-) -> Result<String, Failure> {
-    if !matches!(
-        provider.as_str(),
+fn valid_route(provider: &str, host: &str) -> bool {
+    matches!(
+        provider,
         "ngrok" | "ngrok-default" | "cloudflare" | "direct"
-    ) || !(public_host::valid_host(&host) || provider == "ngrok" && host.is_empty())
-    {
-        return Err("Enter a valid public hostname.".into());
-    }
-    if crate::daemon::running_address(path)?.is_none() {
-        return Err("Start the local pSMS daemon first.".into());
-    }
-    let db = Connection::open_with_flags(
-        crate::storage::local_state(path),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
-    )?;
-    if provider == "direct" {
-        credential.clear();
-    } else if credential.trim().is_empty() {
-        credential=db.query_row("SELECT credential FROM desktop_tunnel WHERE id=1 AND (provider=?1 OR (provider LIKE 'ngrok%' AND ?1 LIKE 'ngrok%'))",[&provider],|r|r.get(0)).optional()?.unwrap_or_default();
-    }
-    if provider.starts_with("ngrok") && credential.trim().is_empty() {
-        return Err("Enter your ngrok authtoken first.".into());
-    }
-    let rev = Uuid::new_v4().to_string();
-    db.execute("INSERT INTO desktop_tunnel VALUES(1,?1,?2,?3,?4,'pending','') ON CONFLICT(id) DO UPDATE SET rev=excluded.rev,provider=excluded.provider,host=excluded.host,credential=excluded.credential,state='pending',result=''",params![rev,provider,host,credential.trim()])?;
+    ) && (public_host::valid_host(host) || provider == "ngrok" && host.is_empty())
+}
+/// Waits for the service to report the endpoint of the tunnel saved as `rev`.
+async fn await_ready(db: &Connection, rev: &str) -> Result<String, Failure> {
     for _ in 0..110 {
         tokio::time::sleep(Duration::from_secs(1)).await;
         let (state, value): (String, String) = db.query_row(
             "SELECT state,result FROM desktop_tunnel WHERE rev=?1",
-            [&rev],
+            [rev],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         match state.as_str() {
@@ -75,6 +53,43 @@ pub async fn configure(
         }
     }
     Err("Connection timed out. Check the provider and try again.".into())
+}
+/// The credential to connect with: the one given, or the one saved for this provider.
+fn usable_credential(
+    db: &Connection,
+    provider: &str,
+    mut credential: String,
+) -> Result<String, Failure> {
+    if provider == "direct" {
+        credential.clear();
+    } else if credential.trim().is_empty() {
+        credential=db.query_row("SELECT credential FROM desktop_tunnel WHERE id=1 AND (provider=?1 OR (provider LIKE 'ngrok%' AND ?1 LIKE 'ngrok%'))",[provider],|r|r.get(0)).optional()?.unwrap_or_default();
+    }
+    if provider.starts_with("ngrok") && credential.trim().is_empty() {
+        return Err("Enter your ngrok authtoken first.".into());
+    }
+    Ok(credential)
+}
+pub async fn configure(
+    path: &Path,
+    provider: String,
+    host: String,
+    credential: String,
+) -> Result<String, Failure> {
+    if !valid_route(&provider, &host) {
+        return Err("Enter a valid public hostname.".into());
+    }
+    if crate::daemon::running_address(path)?.is_none() {
+        return Err("Start the local pVault daemon first.".into());
+    }
+    let db = Connection::open_with_flags(
+        crate::storage::local_state(path),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+    )?;
+    let credential = usable_credential(&db, &provider, credential)?;
+    let rev = Uuid::new_v4().to_string();
+    db.execute("INSERT INTO desktop_tunnel VALUES(1,?1,?2,?3,?4,'pending','') ON CONFLICT(id) DO UPDATE SET rev=excluded.rev,provider=excluded.provider,host=excluded.host,credential=excluded.credential,state='pending',result=''",params![rev,provider,host,credential.trim()])?;
+    await_ready(&db, &rev).await
 }
 async fn report(a: &Archive, rev: &str, state: &'static str, value: &str) {
     let (r, v) = (rev.to_owned(), value.to_owned());

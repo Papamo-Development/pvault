@@ -6,7 +6,7 @@ use clap::{Subcommand, ValueEnum};
 use rbdc::db::{Connection, Driver};
 use rbs::Value;
 use serde::{Deserialize, Serialize};
-use std::{error::Error, path::Path, time::Duration};
+use std::{error::Error, net::SocketAddr, path::Path, time::Duration};
 
 pub type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 #[derive(Debug, Copy, Clone, Serialize, Deserialize, ValueEnum, PartialEq, Eq)]
@@ -147,61 +147,82 @@ pub enum Command {
         connection_file: std::path::PathBuf,
     },
 }
+/// Stops the service, moves the archive to the external database and starts the service again.
+async fn activate(
+    path: &Path,
+    options: &crate::cli::ServerOptions,
+    engine: Engine,
+    connection_file: &Path,
+) -> Result<()> {
+    Target::load(engine, connection_file)?.verify().await?;
+    let running = crate::daemon::running_address(path)
+        .map_err(|_| "could not inspect local daemon")?
+        .is_some();
+    if running {
+        crate::daemon::stop(path).map_err(|_| "could not stop local daemon")?;
+    }
+    let switched = migrate::switch(path, engine, connection_file).await;
+    if running || switched.is_ok() {
+        crate::daemon::init(path,options).map_err(|_|"could not restart pVault; original SQLite archive retained; inspect the daemon log")?;
+    }
+    switched
+}
+async fn check_ready(addr: SocketAddr) -> Result<()> {
+    let response = reqwest::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .build()?
+        .get(format!("http://{addr}/readyz"))
+        .send()
+        .await?;
+    if !response.status().is_success() {
+        return Err("service readiness check failed".into());
+    }
+    Ok(())
+}
+async fn status(path: &Path) -> Result<()> {
+    let target = runtime(path).await?;
+    let addr = crate::daemon::running_address(path)
+        .map_err(|_| "cannot inspect running service")?
+        .ok_or("start pVault first")?;
+    check_ready(addr).await?;
+    if let Some(target) = target {
+        target.verify().await?;
+        println!("{:?} archive is active and writable.", target.engine);
+    } else {
+        println!("SQLite archive is active.");
+    }
+    Ok(())
+}
+async fn external(path: &Path) -> Result<Target> {
+    Ok(runtime(path)
+        .await?
+        .ok_or("no external archive configured")?)
+}
+async fn star(path: &Path, id: &str, value: bool) -> Result<()> {
+    if !external(path).await?.edit(id, Some(value)).await? {
+        return Err("message is unavailable".into());
+    }
+    Ok(())
+}
 pub async fn run(path: &Path, options: &crate::cli::ServerOptions, command: Command) -> Result<()> {
     match command {
         Command::DesktopPage { page, starred } => {
-            let target = runtime(path)
-                .await?
-                .ok_or("no external archive configured")?;
-            println!("{}", target.desktop_page(page, starred).await?);
+            println!(
+                "{}",
+                external(path).await?.desktop_page(page, starred).await?
+            );
         }
         Command::DesktopStar { id, value } => {
-            let target = runtime(path)
-                .await?
-                .ok_or("no external archive configured")?;
-            if !target.edit(&id.to_string(), Some(value)).await? {
-                return Err("message is unavailable".into());
-            }
+            return star(path, &id.to_string(), value).await;
         }
         Command::Activate {
             engine,
             connection_file,
         } => {
-            Target::load(engine, &connection_file)?.verify().await?;
-            let running = crate::daemon::running_address(path)
-                .map_err(|_| "could not inspect local daemon")?
-                .is_some();
-            if running {
-                crate::daemon::stop(path).map_err(|_| "could not stop local daemon")?;
-            }
-            let switched = migrate::switch(path, engine, &connection_file).await;
-            if running || switched.is_ok() {
-                crate::daemon::init(path,options).map_err(|_|"could not restart pSMS; original SQLite archive retained; inspect the daemon log")?;
-            }
-            switched?;
-            return Box::pin(run(path, options, Command::Status)).await;
+            activate(path, options, engine, &connection_file).await?;
+            return status(path).await;
         }
-        Command::Status => {
-            let target = runtime(path).await?;
-            let addr = crate::daemon::running_address(path)
-                .map_err(|_| "cannot inspect running service")?
-                .ok_or("start pSMS first")?;
-            let response = reqwest::Client::builder()
-                .timeout(Duration::from_secs(12))
-                .build()?
-                .get(format!("http://{addr}/readyz"))
-                .send()
-                .await?;
-            if !response.status().is_success() {
-                return Err("service readiness check failed".into());
-            }
-            if let Some(target) = target {
-                target.verify().await?;
-                println!("{:?} archive is active and writable.", target.engine);
-            } else {
-                println!("SQLite archive is active.");
-            }
-        }
+        Command::Status => return status(path).await,
         Command::Switch {
             engine,
             connection_file,

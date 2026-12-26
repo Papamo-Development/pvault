@@ -2,7 +2,7 @@
 
 <p align="center"><a href="https://www.papamo.dev/vault">pVault</a> · <a href="#quick-start">Quick start</a> · <a href="docs/guide.md">Guide</a> · <a href="docs/shared-kit-migration.md">Recovery kits</a> · <a href="LICENSE">License</a></p>
 
-pVault stores messages captured by pSMS and encrypted authenticator backups for pAutofill. Its password manager is a **Rust remake of KeePassXC** focused on KDBX compatibility and memory safety. It creates vaults you can open in KeePassXC and can copy an exportable pAutofill authenticator into a protected entry.
+pVault stores your text messages and encrypted authenticator backups for pAutofill. Its password manager is a **Rust remake of KeePassXC** focused on KDBX compatibility and memory safety. It creates vaults you can open in KeePassXC and can copy an exportable pAutofill authenticator into a protected entry.
 
 ## Quick start
 
@@ -14,7 +14,7 @@ cargo run --locked --bin pvault -- add demo.kdbx --output logins.kdbx
 cargo run --locked --bin pvault -- list logins.kdbx
 ```
 
-Open `logins.kdbx` in KeePassXC with the same vault password. For the SMS archive, install pSMS and connect an iPhone Shortcut or the Android app. [SMS setup and downloads](https://www.papamo.dev/sms)
+Open `logins.kdbx` in KeePassXC with the same vault password. For the SMS archive, install the desktop app and connect an iPhone Shortcut or the Android app. [SMS setup and downloads](https://www.papamo.dev/sms)
 
 ## Recovery
 

@@ -1,6 +1,6 @@
 use super::{Change, HostedBackup, Portable, RecoveryKeys, Session, Snapshot, runtime};
 use crate::{archive, hosted_login::SyncGrant, recovery, relay, replies};
-use keepassxcr::{Database, Entry, KdbxFile, zeroize::Zeroizing};
+use keepassxcr::{Database, Entry, Group, KdbxFile, zeroize::Zeroizing};
 use serde_json::json;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -82,6 +82,60 @@ fn single_kit_opens_three_surfaces_and_rejects_stale_password_writes() {
         b.portable.decode(items()).unwrap(),
     ));
     assert!(matches!(result, Err(super::CHANGED)));
+}
+
+#[test]
+fn linked_messages_key_is_read_hidden_and_kept() {
+    let old = "0123456789abcdef0123456789abcdef";
+    let mut db = Database::new("Personal".into());
+    assert!(super::linked_key(&db, subject()).unwrap().is_none());
+    let link = |account: Uuid, key: &str| {
+        let mut entry = Entry::new("pVault messages key".into());
+        entry.set_url(super::link_mark(account));
+        entry.set_password(key.to_owned().into());
+        entry
+    };
+    // Another account's link, and one in the recycle bin, are not this account's key.
+    let mut bin = Group::new("Recycle Bin".into());
+    bin.entries_mut().push(link(subject(), "deleted"));
+    db.meta_mut().set_recycle_bin(Some(bin.uuid()));
+    db.root_mut().groups_mut().push(bin);
+    db.root_mut().entries_mut().push(link(Uuid::new_v4(), old));
+    assert!(super::linked_key(&db, subject()).unwrap().is_none());
+    db.root_mut().entries_mut().clear();
+
+    db.root_mut().entries_mut().push(link(subject(), old));
+    let mut login = Entry::new("Login".into());
+    login.set_password("sample".to_owned().into());
+    db.root_mut().entries_mut().push(login);
+    assert_eq!(
+        super::linked_key(&db, subject()).unwrap().unwrap().as_str(),
+        old
+    );
+
+    // The entry survives the encrypted round trip, stays out of the lists and stays in the file.
+    let session = session();
+    let envelope = session.keys.seal(KdbxFile::new(db), 1).unwrap();
+    let mut snapshot = Snapshot {
+        subject: subject(),
+        revision: 1,
+        envelope,
+    };
+    let file = super::open_backup(&session.keys, &mut snapshot).unwrap();
+    let vault = session
+        .workspace(file, 1, session.portable.decode(items()).unwrap())
+        .unwrap();
+    assert!(vault.rows.iter().all(|r| r.title != "pVault messages key"));
+    let root = &vault.folders[0].range;
+    assert_eq!((root.start, root.end), (0, vault.rows.len()));
+    assert_eq!(vault.rows[vault.folders[1].range.clone()].len(), 1);
+    assert_eq!(
+        super::linked_key(&vault.file.database, subject())
+            .unwrap()
+            .unwrap()
+            .as_str(),
+        old
+    );
 }
 
 #[test]

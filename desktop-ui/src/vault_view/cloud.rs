@@ -3,6 +3,8 @@ use super::*;
 use pvault_store::backup::{HostedBackup, RecoveryKeys, Snapshot};
 
 const CHANGED: &str = "Another device changed the vault. Sync and try again.";
+const SHORT_KIT: &str =
+    "Use your 24-word kit here. A 12-word kit opens only your messages, in pVault on the web.";
 const MISMATCH: &str = "The account or recovery kit has changed. Sign in again.";
 
 pub(super) struct Session {
@@ -39,21 +41,92 @@ pub(super) fn unlock(
     grant: hosted_login::SyncGrant,
 ) -> Result<OpenVault, &'static str> {
     let subject = grant.subject;
-    let keys = RecoveryKeys::from_phrase(&words, subject)?;
-    let sms = Zeroizing::new(recovery::key_from_backup(&words)?);
-    let inbox = relay::Relay::check(relay::HOSTED, &token, &sms)
-        .map_err(|_| "Could not open Messages. Check the recovery words and your connection.")?;
+    let (kit_key, keys) = open_kit(&words, subject)?;
+    let backup = HostedBackup::connect(&format!("{}/password-vault", relay::HOSTED), None)?;
+    let runtime = runtime()?;
+    let mut snapshot = runtime.block_on(backup.fetch(&token))?;
+    let file = open_account(&keys, &mut snapshot, subject)?;
+    let revision = snapshot.revision;
+    let linked = linked_key(&file.database, subject)?;
+    let sms = linked.as_ref().unwrap_or(&kit_key);
+    let inbox = open_inbox(&token, sms, revision)?;
     let session = Arc::new(Session {
         subject,
         token,
         keys,
         inbox: Arc::new(inbox),
-        backup: HostedBackup::connect(&format!("{}/password-vault", relay::HOSTED), None)?,
-        portable: Portable::new(&sms, grant)?,
+        backup,
+        portable: Portable::new(sms, grant)?,
     });
-    runtime()?
-        .block_on(session.fetch(None, Change::Refresh))?
-        .ok_or(MISMATCH)
+    let items = runtime.block_on(session.portable.fetch())?;
+    session.workspace(file, revision, items)
+}
+
+/// The messages key and password keys in a kit, which must be the 24-word one.
+fn open_kit(words: &str, subject: Uuid) -> Result<(Zeroizing<String>, RecoveryKeys), &'static str> {
+    let kit_key = Zeroizing::new(recovery::key_from_backup(words)?);
+    if kit_key.len() == 32 {
+        return Err(SHORT_KIT);
+    }
+    Ok((kit_key, RecoveryKeys::from_phrase(words, subject)?))
+}
+
+fn open_account(
+    keys: &RecoveryKeys,
+    snapshot: &mut Snapshot,
+    subject: Uuid,
+) -> Result<KdbxFile, &'static str> {
+    if snapshot.subject != subject {
+        return Err(MISMATCH);
+    }
+    open_backup(keys, snapshot)
+}
+
+/// Opens the messages with the account's key, or explains which kit is needed.
+fn open_inbox(token: &str, sms: &str, revision: i64) -> Result<relay::Relay, &'static str> {
+    relay::Relay::check(relay::HOSTED, token, sms).map_err(|error| {
+        if error != relay::WRONG_KEY {
+            "Could not reach your messages. Check your connection and sign in again."
+        } else if revision > 0 {
+            "This kit opens your passwords, but not your messages. Open pVault on the web with this kit and your older one first."
+        } else {
+            "This recovery kit doesn't open this account."
+        }
+    })
+}
+
+fn open_backup(keys: &RecoveryKeys, snapshot: &mut Snapshot) -> Result<KdbxFile, &'static str> {
+    if snapshot.revision == 0 {
+        return Ok(KdbxFile::new(Database::new("Personal".into())));
+    }
+    keys.open(&mut snapshot.envelope)
+        .map_err(|_| "This recovery kit doesn't open this account.")
+}
+
+/// The address of the entry that keeps the messages key of an account that began with a 12-word
+/// kit. The web vault writes it, so the 24-word kit alone opens everything.
+fn link_mark(subject: Uuid) -> String {
+    format!("pvault:messages-key/{subject}")
+}
+fn linked_key(db: &Database, subject: Uuid) -> Result<Option<Zeroizing<String>>, &'static str> {
+    fn find<'a>(group: &'a Group, bin: Option<Uuid>, mark: &str) -> Option<&'a Entry> {
+        if Some(group.uuid()) == bin {
+            return None;
+        }
+        group
+            .entries()
+            .iter()
+            .find(|e| e.url() == mark)
+            .or_else(|| group.groups().iter().find_map(|g| find(g, bin, mark)))
+    }
+    let Some(entry) = find(db.root(), db.meta().recycle_bin(), &link_mark(subject)) else {
+        return Ok(None);
+    };
+    let key = Zeroizing::new(entry.password().expose_secret().to_owned());
+    if recovery::aes_key_bytes(&key).is_none() {
+        return Err("The messages key saved in this vault is damaged.");
+    }
+    Ok(Some(key))
 }
 
 impl Session {
@@ -118,10 +191,7 @@ impl Session {
     }
 
     fn open(&self, snapshot: &mut Snapshot) -> Result<KdbxFile, &'static str> {
-        if snapshot.revision == 0 {
-            return Ok(KdbxFile::new(Database::new("Personal".into())));
-        }
-        self.keys.open(&mut snapshot.envelope)
+        open_backup(&self.keys, snapshot)
     }
 
     fn workspace(
@@ -153,7 +223,10 @@ impl Session {
             plus,
         };
         file.database.root_mut().groups_mut().push(group);
-        OpenVault::from_file(file, Source::Papamo(cloud))
+        // The linked key stays in the file, so saving keeps it, but it is not a login to show.
+        let mut vault = OpenVault::from_file(file, Source::Papamo(cloud))?;
+        vault.hide(&link_mark(self.subject));
+        Ok(vault)
     }
 }
 

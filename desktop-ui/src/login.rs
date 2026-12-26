@@ -14,7 +14,7 @@ pub fn launched_at_login() -> bool {
 }
 
 fn app() -> Result<PathBuf, &'static str> {
-    std::env::current_exe().map_err(|_| "Could not find the pSMS app.")
+    std::env::current_exe().map_err(|_| "Could not find the pVault app.")
 }
 
 #[cfg(target_os = "macos")]
@@ -132,7 +132,7 @@ pub fn set(on: bool) -> Result<(), &'static str> {
     }
     let app = app()?.to_string_lossy().replace('"', "\\\"");
     let desktop = format!(
-        "[Desktop Entry]\nType=Application\nName=pSMS\nComment=Your encrypted SMS inbox\nExec=\"{app}\" {ARG}\nIcon=psms\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
+        "[Desktop Entry]\nType=Application\nName=pVault\nComment=Your encrypted SMS inbox\nExec=\"{app}\" {ARG}\nIcon=psms\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
     );
     std::fs::create_dir_all(entry.parent().ok_or("Could not open autostart.")?)
         .and_then(|_| std::fs::write(&entry, desktop))

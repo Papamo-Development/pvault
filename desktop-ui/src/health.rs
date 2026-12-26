@@ -33,8 +33,8 @@ pub fn warning(health: &Value, now: i64) -> Option<(String, String)> {
         && newest_text.is_none_or(|t| t < missed)
     {
         return Some((
-            "Your iPhone stopped sending texts to pSMS".into(),
-            format!("A text reached this Mac but not pSMS. {fix}"),
+            "Your iPhone stopped sending texts to pVault".into(),
+            format!("A text reached this Mac but not pVault. {fix}"),
         ));
     }
     // 2. A phone that checks in daily missed its check-in.

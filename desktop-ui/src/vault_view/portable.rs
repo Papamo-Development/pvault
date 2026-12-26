@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 const URL: &str = "https://autofill.papamo.dev/v1/authenticator-vault?format=2";
-const INVALID: &str = "Could not open synced authenticators. Check your pSMS recovery words.";
+const INVALID: &str = "Could not open synced authenticators. Check your pVault recovery words.";
 const UNAVAILABLE: &str = "Could not sync authenticators. Check the connection and sign in again.";
 const LIMIT: usize = 16_100_000;
 

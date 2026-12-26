@@ -41,25 +41,24 @@ fn url(db: &Path) -> Result<String> {
 }
 pub fn status(db: &Path) -> Result<()> {
     if active(db)? {
-        println!("pSMS is running at {}", url(db)?);
+        println!("pVault is running at {}", url(db)?);
     } else {
-        println!("pSMS is stopped.");
+        println!("pVault is stopped.");
     }
     Ok(())
 }
-pub fn init(db: &Path, options: &ServerOptions) -> Result<()> {
-    let control = latch(db, ".init.lock")?;
-    control.lock()?;
-    if active(db)? {
-        return status(db);
-    }
+/// Removes what an earlier run left behind.
+fn clear_markers(db: &Path) -> Result<()> {
     for suffix in [".ready", ".stop"] {
         let path = sidecar(db, suffix);
         if path.try_exists()? {
             fs::remove_file(path)?;
         }
     }
-    let log = sidecar(db, ".daemon.log");
+    Ok(())
+}
+/// The background service, started without a window and apart from this process's group.
+fn worker_command(db: &Path, options: &ServerOptions, log: &Path) -> Result<Command> {
     let mut cmd = Command::new(env::current_exe()?);
     cmd.arg("daemon-worker")
         .arg("--database")
@@ -68,7 +67,7 @@ pub fn init(db: &Path, options: &ServerOptions) -> Result<()> {
         .arg(&options.api_prefix)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(OpenOptions::new().append(true).create(true).open(&log)?);
+        .stderr(OpenOptions::new().append(true).create(true).open(log)?);
     if let Some(bind) = options.bind {
         cmd.arg("--bind").arg(bind.to_string());
     }
@@ -98,17 +97,20 @@ pub fn init(db: &Path, options: &ServerOptions) -> Result<()> {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    let mut child = cmd.spawn()?;
+    Ok(cmd)
+}
+/// Waits for the service to answer, and stops it if it takes too long.
+fn await_worker(db: &Path, mut child: std::process::Child, log: &Path) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         if child.try_wait()?.is_some() {
-            return Err(format!("pSMS could not start. See {}", log.display()).into());
+            return Err(format!("pVault could not start. See {}", log.display()).into());
         }
         if active(db)?
             && let Ok(address) = url(db)
         {
             println!(
-                "pSMS is running in the background.\nAPI: {address}\nArchive: {}\nUse 'psms desktop' for the dashboard and 'psms settings' for preferences.\nFor iPhone access, use your public HTTPS endpoint or run 'psms tunnel --help'.",
+                "pVault is running in the background.\nAPI: {address}\nArchive: {}\nUse 'psms desktop' for the dashboard and 'psms settings' for preferences.\nFor iPhone access, use your public HTTPS endpoint or run 'psms tunnel --help'.",
                 db.display()
             );
             return Ok(());
@@ -121,6 +123,17 @@ pub fn init(db: &Path, options: &ServerOptions) -> Result<()> {
         thread::sleep(Duration::from_millis(80));
     }
 }
+pub fn init(db: &Path, options: &ServerOptions) -> Result<()> {
+    let control = latch(db, ".init.lock")?;
+    control.lock()?;
+    if active(db)? {
+        return status(db);
+    }
+    clear_markers(db)?;
+    let log = sidecar(db, ".daemon.log");
+    let child = worker_command(db, options, &log)?.spawn()?;
+    await_worker(db, child, &log)
+}
 pub fn stop(db: &Path) -> Result<()> {
     let control = latch(db, ".init.lock")?;
     control.lock()?;
@@ -130,12 +143,12 @@ pub fn stop(db: &Path) -> Result<()> {
     File::create(sidecar(db, ".stop"))?;
     for _ in 0..100 {
         if !active(db)? {
-            println!("pSMS stopped.");
+            println!("pVault stopped.");
             return Ok(());
         }
         thread::sleep(Duration::from_millis(100));
     }
-    Err("pSMS is still draining requests; check psms status".into())
+    Err("pVault is still draining requests; check psms status".into())
 }
 pub struct Worker {
     db: PathBuf,

@@ -1,5 +1,5 @@
 """Create pSMS Check-in: a tiny Shortcut for a daily Time of Day automation. It reads the same
-private phone setup as pSMS Capture and tells the inbox the phone is still running pSMS, so the
+private phone setup as pSMS Capture and tells the inbox the phone is still running pVault, so the
 inbox can warn when iOS turns automations off."""
 from pathlib import Path
 import copy

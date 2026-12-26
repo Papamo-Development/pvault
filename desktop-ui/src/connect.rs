@@ -190,7 +190,7 @@ impl Dashboard {
                 .child(button("papamo-login", if self.form.signing_in {"Waiting for sign-in…"} else {"Sign in with Papamo"})
                     .icon(IconName::Globe).primary().disabled(self.form.signing_in || self.form.busy)
                     .on_click(cx.listener(|s, _, window, cx| s.sign_in(window, cx))))
-                .child(self.caption("Sign in through your browser to return to pSMS."))
+                .child(self.caption("Sign in through your browser to return to pVault."))
         };
         let signed = self.form.account.is_some();
         div().v_flex().gap_3().child(hosted).child(
@@ -220,44 +220,8 @@ impl Dashboard {
                 .db
                 .query_row("SELECT count(*) FROM messages", [], |r| r.get(0))
                 .unwrap_or(0);
-            let (title, detail) = match (online > 0, here > 0) {
-                (true, true) => (
-                    "You have texts in two places".to_string(),
-                    format!(
-                        "Your papamo.dev inbox has {online} messages and {THIS_COMPUTER}'s archive has {here}. Choose which one this app shows. The other stays as it is."
-                    ),
-                ),
-                (true, false) => (
-                    "You already set up pSMS online".to_string(),
-                    format!(
-                        "Your papamo.dev inbox has {online} messages. Keep using it here, or start a separate archive on {THIS_COMPUTER}."
-                    ),
-                ),
-                (false, true) => (
-                    format!("{THIS_COMPUTER_CAP} already has an archive"),
-                    format!(
-                        "{THIS_COMPUTER_CAP}'s archive has {here} messages. Keep using it, or switch this app to your papamo.dev inbox."
-                    ),
-                ),
-                (false, false) => (
-                    "Where should your texts go?".to_string(),
-                    format!(
-                        "papamo.dev keeps them for you and needs no setup on {THIS_COMPUTER}. Self-hosting keeps them only on {THIS_COMPUTER}."
-                    ),
-                ),
-            };
-            let hosted_label = if online > 0 {
-                format!("Continue with my papamo.dev inbox ({online} messages)")
-            } else {
-                "Use papamo.dev".to_string()
-            };
-            let local_label = if self.form.manual_open {
-                "Hide self-hosted setup".to_string()
-            } else if here > 0 {
-                format!("Keep {THIS_COMPUTER}'s archive ({here} messages)")
-            } else {
-                format!("Self-host on {THIS_COMPUTER} instead")
-            };
+            let (title, detail) = storage_question(online, here);
+            let (hosted_label, local_label) = storage_labels(online, here, self.form.manual_open);
             choices = choices
                 .child(
                     div()
@@ -564,7 +528,47 @@ impl Dashboard {
         .detach();
     }
     fn manual_connection_view(&self, cx: &mut Context<Self>) -> Div {
-        let selector = div().h_flex().flex_shrink_0().gap_2().children(
+        let mut form = div()
+            .v_flex()
+            .gap_2()
+            .child(self.caption(if self.form.provider == "direct" {
+                "Existing HTTPS route"
+            } else {
+                "Named tunnel"
+            }))
+            .child(self.custom_domain(cx));
+        let mut row = div().h_flex().items_center().gap_3().px_2().py_2();
+        if self.form.custom {
+            row = row.child(div().flex_1().min_w_0().child(Input::new(&self.endpoint)));
+        } else {
+            row = row
+                .child(div().flex_1().min_w_0().child(Input::new(&self.form.name)))
+                .child(self.caption(self.host_suffix(cx)));
+        }
+        form = form.child(row.child(self.provider_choice(cx)));
+        if self.form.custom {
+            form = form.child(self.direct_choice(cx));
+        }
+        form = self.provider_fields(form, cx);
+        if !self.form.hint.is_empty() {
+            form = form.child(self.caption(self.form.hint.clone()));
+        }
+        form.child(
+            button(
+                "prepare",
+                if self.form.busy {
+                    "Connecting…"
+                } else {
+                    "Connect and create shortcut"
+                },
+            )
+            .primary()
+            .disabled(self.form.busy)
+            .on_click(cx.listener(|s, _, _, cx| s.connect_phone(cx))),
+        )
+    }
+    fn provider_choice(&self, cx: &mut Context<Self>) -> Div {
+        div().h_flex().flex_shrink_0().gap_2().children(
             [("ngrok", "ngrok"), ("cloudflare", "Cloudflare")]
                 .into_iter()
                 .map(|(id, label)| {
@@ -585,8 +589,10 @@ impl Dashboard {
                         b
                     }
                 }),
-        );
-        let checkbox = Checkbox::new("custom-domain")
+        )
+    }
+    fn custom_domain(&self, cx: &mut Context<Self>) -> Checkbox {
+        Checkbox::new("custom-domain")
             .checked(self.form.custom)
             .label("Use custom domain")
             .disabled(self.form.busy)
@@ -598,47 +604,33 @@ impl Dashboard {
                     s.form.provider = "ngrok";
                 }
                 cx.notify();
-            }));
-        let mut form = div()
-            .v_flex()
-            .gap_2()
-            .child(self.caption(if self.form.provider == "direct" {
-                "Existing HTTPS route"
-            } else {
-                "Named tunnel"
             }))
-            .child(checkbox);
-        let mut row = div().h_flex().items_center().gap_3().px_2().py_2();
-        if self.form.custom {
-            row = row.child(div().flex_1().min_w_0().child(Input::new(&self.endpoint)));
-        } else {
-            let suffix = if self.form.provider == "cloudflare" {
-                let z = self.form.zone.read(cx).value();
-                if z.is_empty() {
-                    ".your-zone".into()
-                } else {
-                    format!(".{z}")
-                }
+    }
+    fn direct_choice(&self, cx: &mut Context<Self>) -> Button {
+        button("direct", "Use existing HTTPS route")
+            .ghost()
+            .disabled(self.form.busy)
+            .on_click(cx.listener(|s, _, _, cx| {
+                s.form.provider = "direct";
+                s.form.generation += 1;
+                s.form.hint.clear();
+                cx.notify()
+            }))
+    }
+    /// What follows the chosen name in the tunnel's address.
+    fn host_suffix(&self, cx: &Context<Self>) -> String {
+        if self.form.provider == "cloudflare" {
+            let z = self.form.zone.read(cx).value();
+            if z.is_empty() {
+                ".your-zone".into()
             } else {
-                format!(".{}", self.form.suffix)
-            };
-            row = row
-                .child(div().flex_1().min_w_0().child(Input::new(&self.form.name)))
-                .child(self.caption(suffix));
+                format!(".{z}")
+            }
+        } else {
+            format!(".{}", self.form.suffix)
         }
-        form = form.child(row.child(selector));
-        if self.form.custom {
-            let direct = button("direct", "Use existing HTTPS route")
-                .ghost()
-                .disabled(self.form.busy)
-                .on_click(cx.listener(|s, _, _, cx| {
-                    s.form.provider = "direct";
-                    s.form.generation += 1;
-                    s.form.hint.clear();
-                    cx.notify()
-                }));
-            form = form.child(direct);
-        }
+    }
+    fn provider_fields(&self, mut form: Div, cx: &mut Context<Self>) -> Div {
         match self.form.provider {
             "cloudflare" => {
                 if !self.form.custom {
@@ -646,36 +638,38 @@ impl Dashboard {
                         .child(self.caption("Cloudflare DNS zone"))
                         .child(Input::new(&self.form.zone));
                 }
-                form=form.child(self.caption("Sign in once with cloudflared installed. pSMS creates the named tunnel and registers the hostname in your zone.")).child(button("cf-login","Sign in to Cloudflare").on_click(cx.listener(|s,_,_,cx|{
-                    let mut cmd=std::process::Command::new("cloudflared");
-                    #[cfg(windows)]{use std::os::windows::process::CommandExt;cmd.creation_flags(0x08000000);}
-                    s.notice=if cmd.args(["tunnel","login"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok(){"Complete Cloudflare authorization in your browser, then connect.".into()}else{"Install cloudflared and ensure it is on PATH.".into()};cx.notify()
-                })));
+                form=form.child(self.caption("Sign in once with cloudflared installed. pVault creates the named tunnel and registers the hostname in your zone.")).child(button("cf-login","Sign in to Cloudflare").on_click(cx.listener(|s,_,_,cx|s.cloudflare_login(cx))));
             }
             "ngrok" => {
-                form=form.child(self.caption("ngrok authtoken")).child(Input::new(&self.form.credential)).child(self.caption("A chosen .ngrok.app name requires a suitable plan. With the suggested computer name, pSMS can use your account’s assigned domain instead.")).child(button("ngrok-account","Get authtoken").ghost().on_click(|_,_,cx|cx.open_url("https://dashboard.ngrok.com/get-started/your-authtoken")));
+                form=form.child(self.caption("ngrok authtoken")).child(Input::new(&self.form.credential)).child(self.caption("A chosen .ngrok.app name requires a suitable plan. With the suggested computer name, pVault can use your account’s assigned domain instead.")).child(button("ngrok-account","Get authtoken").ghost().on_click(|_,_,cx|cx.open_url("https://dashboard.ngrok.com/get-started/your-authtoken")));
             }
             _ => {
                 form =
                     form.child(self.caption("The HTTPS route must already point to this archive."));
             }
         }
-        if !self.form.hint.is_empty() {
-            form = form.child(self.caption(self.form.hint.clone()));
+        form
+    }
+    fn cloudflare_login(&mut self, cx: &mut Context<Self>) {
+        let mut cmd = std::process::Command::new("cloudflared");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
         }
-        form.child(
-            button(
-                "prepare",
-                if self.form.busy {
-                    "Connecting…"
-                } else {
-                    "Connect and create shortcut"
-                },
-            )
-            .primary()
-            .disabled(self.form.busy)
-            .on_click(cx.listener(|s, _, _, cx| s.connect_phone(cx))),
-        )
+        self.notice = if cmd
+            .args(["tunnel", "login"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
+        {
+            "Complete Cloudflare authorization in your browser, then connect.".into()
+        } else {
+            "Install cloudflared and ensure it is on PATH.".into()
+        };
+        cx.notify()
     }
     fn connect_phone(&mut self, cx: &mut Context<Self>) {
         if self.form.busy {
@@ -683,26 +677,8 @@ impl Dashboard {
         }
         let name = self.form.name.read(cx).value().trim().to_lowercase();
         let provider = self.form.provider;
-        let host = if self.form.custom {
-            self.endpoint
-                .read(cx)
-                .value()
-                .trim()
-                .trim_end_matches('/')
-                .trim_start_matches("https://")
-                .to_ascii_lowercase()
-        } else if provider == "cloudflare" {
-            format!("{name}.{}", self.form.zone.read(cx).value().trim())
-        } else {
-            format!("{name}.{}", self.form.suffix)
-        };
-        if !self.form.custom
-            && (name.is_empty()
-                || name.len() > 63
-                || name.starts_with('-')
-                || name.ends_with('-')
-                || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
-        {
+        let host = self.chosen_host(&name, cx);
+        if !self.form.custom && !valid_label(&name) {
             self.notice = "Use letters, numbers and hyphens for the tunnel name.".into();
             cx.notify();
             return;
@@ -723,71 +699,18 @@ impl Dashboard {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let io = |_: std::io::Error| "Could not start the pSMS CLI.".to_string();
-                    let mut cmd = setup::cli(&path).map_err(io)?;
-                    cmd.args([
-                        "tunnel",
-                        "connect",
+                    connect_tunnel(
+                        &path,
                         if fallback { "ngrok-default" } else { provider },
                         &host,
-                    ]);
-                    let mut proc = cmd
-                        .stdin(Stdio::piped())
-                        .stdout(Stdio::piped())
-                        .stderr(Stdio::piped())
-                        .spawn()
-                        .map_err(io)?;
-                    proc.stdin
-                        .take()
-                        .ok_or("Could not supply tunnel credentials.")?
-                        .write_all(credential.as_bytes())
-                        .map_err(io)?;
-                    let out = proc.wait_with_output().map_err(io)?;
-                    if !out.status.success() {
-                        return Err(String::from_utf8_lossy(&out.stderr)
-                            .trim()
-                            .trim_start_matches("Error: ")
-                            .trim_matches('"')
-                            .to_owned());
-                    }
-                    let endpoint = String::from_utf8(out.stdout)
-                        .map_err(|_| "Invalid endpoint.")?
-                        .trim()
-                        .to_owned();
-                    let folder =
-                        path.with_file_name(format!("pSMS-pairing-{}", uuid::Uuid::new_v4()));
-                    let out = setup::cli(&path)
-                        .map_err(io)?
-                        .args(["onboard", "--endpoint", &endpoint, "--output"])
-                        .arg(&folder)
-                        .output()
-                        .map_err(io)?;
-                    if !out.status.success() {
-                        return Err("Connected, but could not write the private shortcut.".into());
-                    }
-                    Ok((folder, endpoint))
+                        &credential,
+                    )
                 })
                 .await;
             let _ = this.update(cx, |s, cx| {
                 s.form.busy = false;
                 match result {
-                    Ok((folder, url)) => {
-                        if s.db
-                            .execute(
-                                "UPDATE desktop_setup SET folder=?1,baseline=?2,step=2 WHERE id=1",
-                                (folder.to_string_lossy().as_ref(), baseline),
-                            )
-                            .is_ok()
-                        {
-                            s.folder = Some(folder);
-                            s.baseline = baseline;
-                            s.reached = s.reached.max(2);
-                            s.step = 2;
-                            s.notice = format!("Connected to {url}");
-                        } else {
-                            s.notice = format!("Shortcut saved in {}", folder.display());
-                        }
-                    }
+                    Ok((folder, url)) => s.connected(folder, &url, baseline),
                     Err(reason) => s.notice = reason,
                 }
                 cx.notify();
@@ -795,4 +718,149 @@ impl Dashboard {
         })
         .detach();
     }
+    fn chosen_host(&self, name: &str, cx: &Context<Self>) -> String {
+        let provider = self.form.provider;
+        if self.form.custom {
+            self.endpoint
+                .read(cx)
+                .value()
+                .trim()
+                .trim_end_matches('/')
+                .trim_start_matches("https://")
+                .to_ascii_lowercase()
+        } else if provider == "cloudflare" {
+            format!("{name}.{}", self.form.zone.read(cx).value().trim())
+        } else {
+            format!("{name}.{}", self.form.suffix)
+        }
+    }
+    fn connected(&mut self, folder: PathBuf, url: &str, baseline: i64) {
+        if self
+            .db
+            .execute(
+                "UPDATE desktop_setup SET folder=?1,baseline=?2,step=2 WHERE id=1",
+                (folder.to_string_lossy().as_ref(), baseline),
+            )
+            .is_ok()
+        {
+            self.folder = Some(folder);
+            self.baseline = baseline;
+            self.reached = self.reached.max(2);
+            self.step = 2;
+            self.notice = format!("Connected to {url}");
+        } else {
+            self.notice = format!("Shortcut saved in {}", folder.display());
+        }
+    }
+}
+fn valid_label(name: &str) -> bool {
+    !(name.is_empty()
+        || name.len() > 63
+        || name.starts_with('-')
+        || name.ends_with('-')
+        || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+}
+/// Connects the tunnel through the CLI, then writes the phone's private shortcut. Returns the
+/// shortcut's folder and the public address.
+fn connect_tunnel(
+    path: &std::path::Path,
+    provider: &str,
+    host: &str,
+    credential: &str,
+) -> Result<(PathBuf, String), String> {
+    let endpoint = open_tunnel(path, provider, host, credential)?;
+    let folder = write_shortcut(path, &endpoint)?;
+    Ok((folder, endpoint))
+}
+fn not_started(_: std::io::Error) -> String {
+    "Could not start the pVault CLI.".to_string()
+}
+fn open_tunnel(
+    path: &std::path::Path,
+    provider: &str,
+    host: &str,
+    credential: &str,
+) -> Result<String, String> {
+    let mut cmd = setup::cli(path).map_err(not_started)?;
+    cmd.args(["tunnel", "connect", provider, host]);
+    let mut proc = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(not_started)?;
+    proc.stdin
+        .take()
+        .ok_or("Could not supply tunnel credentials.")?
+        .write_all(credential.as_bytes())
+        .map_err(not_started)?;
+    let out = proc.wait_with_output().map_err(not_started)?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr)
+            .trim()
+            .trim_start_matches("Error: ")
+            .trim_matches('"')
+            .to_owned());
+    }
+    Ok(String::from_utf8(out.stdout)
+        .map_err(|_| "Invalid endpoint.")?
+        .trim()
+        .to_owned())
+}
+fn write_shortcut(path: &std::path::Path, endpoint: &str) -> Result<PathBuf, String> {
+    let folder = path.with_file_name(format!("pSMS-pairing-{}", uuid::Uuid::new_v4()));
+    let out = setup::cli(path)
+        .map_err(not_started)?
+        .args(["onboard", "--endpoint", endpoint, "--output"])
+        .arg(&folder)
+        .output()
+        .map_err(not_started)?;
+    if !out.status.success() {
+        return Err("Connected, but could not write the private shortcut.".into());
+    }
+    Ok(folder)
+}
+/// The title and explanation for choosing between papamo.dev and this computer.
+fn storage_question(online: u64, here: i64) -> (String, String) {
+    match (online > 0, here > 0) {
+        (true, true) => (
+            "You have texts in two places".to_string(),
+            format!(
+                "Your papamo.dev inbox has {online} messages and {THIS_COMPUTER}'s archive has {here}. Choose which one this app shows. The other stays as it is."
+            ),
+        ),
+        (true, false) => (
+            "You already set up pVault online".to_string(),
+            format!(
+                "Your papamo.dev inbox has {online} messages. Keep using it here, or start a separate archive on {THIS_COMPUTER}."
+            ),
+        ),
+        (false, true) => (
+            format!("{THIS_COMPUTER_CAP} already has an archive"),
+            format!(
+                "{THIS_COMPUTER_CAP}'s archive has {here} messages. Keep using it, or switch this app to your papamo.dev inbox."
+            ),
+        ),
+        (false, false) => (
+            "Where should your texts go?".to_string(),
+            format!(
+                "papamo.dev keeps them for you and needs no setup on {THIS_COMPUTER}. Self-hosting keeps them only on {THIS_COMPUTER}."
+            ),
+        ),
+    }
+}
+fn storage_labels(online: u64, here: i64, manual_open: bool) -> (String, String) {
+    let hosted_label = if online > 0 {
+        format!("Continue with my papamo.dev inbox ({online} messages)")
+    } else {
+        "Use papamo.dev".to_string()
+    };
+    let local_label = if manual_open {
+        "Hide self-hosted setup".to_string()
+    } else if here > 0 {
+        format!("Keep {THIS_COMPUTER}'s archive ({here} messages)")
+    } else {
+        format!("Self-host on {THIS_COMPUTER} instead")
+    };
+    (hosted_label, local_label)
 }

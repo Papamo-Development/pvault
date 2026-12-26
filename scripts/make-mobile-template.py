@@ -26,5 +26,5 @@ workflow["WFWorkflowName"] = "pSMS Capture"
 workflow["WFWorkflowActions"] = prefix + actions[3:]
 workflow["WFWorkflowImportQuestions"] = [{"ActionIndex":0,"Category":"Parameter",
     "ParameterKey":"WFTextActionText","DefaultValue":"",
-    "Text":"Paste the private phone setup copied from pSMS."}]
+    "Text":"Paste the private phone setup copied from pVault."}]
 (root/"examples/pSMS-Capture.shortcut").write_bytes(plistlib.dumps(workflow,fmt=plistlib.FMT_BINARY,sort_keys=False))

@@ -1,6 +1,6 @@
 # pSMS handoff
 
-pSMS is the texts app; pVault is the umbrella product name. See [Naming: pSMS and pVault](#naming-psms-and-pvault) for the names that deliberately stay pvault or psms.
+The product is pVault; pSMS is its retired name for texts. See [Naming: pVault, formerly pSMS](#naming-pvault-formerly-psms) for the names that deliberately stay psms.
 
 Hosted Plus billing is linked from the Papamo web inbox account menu. Personal archive owners open Polar checkout or the customer portal through the hosted API. The desktop, CLI, and MCP self-hosted archives remain free and have no local billing command. To activate hosted billing, configure PSMS_POLAR_TOKEN, PSMS_POLAR_PRODUCT and PSMS_POLAR_WEBHOOK_SECRET on the hosted service, apply hosted/schema.sql, deploy the web and hosted changes, and enable the customer.state_changed webhook before opening Plus sign-ups in the plan editor. The webhook uses the standard whsec_ signing format.
 
@@ -264,7 +264,7 @@ Gaps, and why:
 - Android pairing from the inbox: the code is `https://www.papamo.dev/sms/pair?d=android#s=<setup>`. `d=android` makes the setup page show Android steps wherever it opens; on an Android phone the page starts the APK download by itself. Step 2 of the dialog shows a second code with `&go=1`, which sends a phone that has the app straight to it. `https://www.papamo.dev/.well-known/assetlinks.json` lists the release signing certificate, so Android opens either code in the installed app once it has verified the link. The setup page also has **Copy pairing code** for pasting into the app.
 - Hosted recovery kit: the web inbox shows the kit once, when the archive's key is first made, and Settings no longer offers it again. Settings → Recovery has **Erase archive and start over** instead, which calls `DELETE /free/v1/archive` (owner sign-in only): it deletes every message with its attachments and reactions, contact cards, chats, the outbox, capture health and browser access, and removes phone tokens and pSMS app sessions that hold the old key. Public API keys and team memberships stay; team members need the new recovery words. The next Connect a phone makes a new key and shows a new kit. Self-hosted archives are unchanged: the desktop and CLI keep their own recovery and reset commands, and there is no CLI or MCP call for the hosted erase.
 - Lost recovery key (web only): the unlock screen's **Forgot recovery key?** asks the site for a reset. The site calls `POST /free/v1/auth/reset` with its exchange key, and the pAutofill receiver emails the link (`/v1/account/reset/mail`) to the account's address. `papamo.dev/vault/reset#<token>` confirms through `/auth/reset/confirm` (`hosted/src/reset.rs`): one use, one hour. It deletes messages, contacts, the password backup, authenticators and phone and app sign-ins; the account, plan, API keys and connector addresses stay. `hosted/deploy/test_reset.py` covers it. The desktop app and CLI have no reset of their own because it is confirmed on the site.
-- One kit for a 12-word account (web only so far): the web inbox can make a 24-word kit that opens passwords and holds the account's original messages key in an entry whose URL is `pvault:messages-key/<account>`, so phones keep sending with the old key. **Gap:** the desktop app, CLI and pAutofill don't read that entry yet, so they still ask for the 12-word kit.
+- One kit for a 12-word account (made on the web): the web inbox can make a 24-word kit that opens passwords and holds the account's original messages key in an entry whose URL is `pvault:messages-key/<account>`, so phones keep sending with the old key. The desktop app reads that entry when it unlocks a Papamo account, hides it from the lists and keeps it when it saves. **Gap:** the CLI and pAutofill don't read it yet, so they still ask for the 12-word kit.
 - Release builds are signed when `android/keystore.properties` and `android/keystore/psms-release.jks` exist (`./gradlew assembleRelease`). Both are ignored by git and exist only on the maintainer's machine; losing them means installed copies can only be reinstalled, not updated. The signing certificate's SHA-256 is `d228ba32c678aba0cb3d07329550568b9dc0cc47ba09e0e9dfc99f6adbd104ad`. No CI job or in-app update yet.
 - Tested on an Android 15 emulator (pairing by link, receiving, sending, two archives, unpair). Not yet run on a physical phone, so carrier sending, Doze and manufacturer battery limits are untested.
 
@@ -272,27 +272,22 @@ Gaps, and why:
 
 `GET` and `PUT {prefix}/authenticator-vault` keep pAutofill's authenticators for self-hosters without a Papamo account, in the same `format=2` shape as autofill.papamo.dev: a revision and one sealed item per authenticator. The browser token reads and writes it. The extension and the desktop app seal each item with AES-256-GCM under HKDF(archive key, salt `psms`), so the server stores only ciphertext it cannot open. One vault per server, up to 50,000 items and a 32 MB body. A stale revision gets 409, and the clients merge and retry. No pSMS surface shows it, since there is nothing readable to show.
 
-## Naming: pSMS and pVault
+## Naming: pVault, formerly pSMS
 
-pVault is only the umbrella product name (and the authenticator vault). Everything about text messages is pSMS: the desktop app, the tray, the CLI, the MCP server, pSMS for Android, the hosted inbox, the iPhone shortcuts and the installers' visible names. Version 0.1.34 renamed the texts apps to pVault; the next release names them pSMS again. When you add text people read, call the texts apps pSMS.
+The product is pVault everywhere people read it: the desktop app, the tray, the CLI, the MCP server, the Android app, the web inbox and the installers. The pSMS name is retired (December 2026). Text apps were called pSMS before 0.1.34 and from 0.1.37 to 0.1.39. Never write pSMS in new text, except to name the iPhone shortcuts below.
 
-These names say pVault on purpose; leave them:
+These names still say pSMS or psms because installed apps, existing archives or phones depend on them:
 
-- The GitHub repository `Papamo-Development/pvault`, the `pvault-*` release assets published beside the `psms-*` ones, and the update manifest URLs. Installed apps, the site and the updater fetch them by name.
-- The setup-check senders: the shared shortcut (`examples/pSMS-Capture.shortcut`) sends `pSMS setup`, and `src/decrypt.rs` labels empty messages from older shortcuts `pSMS setup` too. The desktop app (`desktop-ui/src/archive.rs`) and the web inbox (`SETUP_SENDERS` in the site's `public/psms-inbox/inbox.js`) hide `pSMS setup`, `pSMS probe`, `pVault setup` and `pVault probe`: 0.1.34 to 0.1.36 filtered only the pVault spellings, so their setup checks showed as a conversation.
-- The computer-token client name `pVault for Mac` that `desktop-ui/src/relay.rs` sends to `POST /free/v1/computers`: hosted servers from 0.1.34 to 0.1.36 accept only that spelling. `hosted/src/main.rs` accepts both `pSMS …` and `pVault …` in `APPS`; switch the client to `pSMS for Mac` once every hosted server runs that.
-- The recovery kit: the PDF says pVault Archive Recovery Kit, the file is `pVault-Recovery-Kit.pdf`, and `src/kit.rs` calls it a pVault recovery kit, as pAutofill and the web inbox do. One kit unlocks the texts and pAutofill.
-- `PVAULT_*` settings, read before `PSMS_*` and `PAPAMO_*`. Guides, CI secrets and service files use `PSMS_*`.
+- The iPhone shortcuts: the shared iCloud Shortcut named pSMS, `pSMS Check-in` and the `examples/pSMS-*.shortcut` templates. People's automations run them by name, so text that tells someone to find the shortcut says pSMS. To do: publish renamed shortcuts for new phones.
+- `pSMS archive encryption v2`, which derives the messages key from a 24-word kit, and the "pSMS test one" text in the shared encrypted test vector. Changing the first makes every such archive unreadable.
+- The setup-check senders: the shared shortcut sends `pSMS setup`, and `src/decrypt.rs` labels empty messages from older shortcuts the same. The desktop app and the web inbox hide `pSMS setup`, `pSMS probe`, `pVault setup` and `pVault probe`.
+- The `psms` and `psms-desktop` binaries, the `psms-*` release assets that the updater looks up, and the `pvault-*` copies beside them.
+- The bundle ID `dev.papamo.psms`, the Linux entry `dev.papamo.psms.desktop`, the Windows install folder `Papamo SMS` and the open-at-login registry value `pSMS`.
+- Protocol and storage names: `psms://`, `/.well-known/psms`, `psms-contact-v1`, `x-psms-inbox`, the `pSMS-Android` user agent, data folders, keychain items, `papamo.dev/sms`, the authenticator vault salt `psms`, and the `pSMS.json` and `pSMS_*.shortcut` files in pairing folders.
+- `PSMS_*` settings, read after `PVAULT_*`.
+- Computer tokens: `hosted/src/main.rs` accepts both `pSMS ...` and `pVault ...` client names in `APPS`. Apps send `pVault for Mac`.
 
-These internal names say psms or pSMS and stay that way whatever the product is called, because installed apps, existing archives or the published Shortcut depend on them:
-
-- The `psms` and `psms-desktop` binaries and the `psms-*` release assets that the updater looks up.
-- The macOS bundle folder `pSMS.app` and bundle ID `dev.papamo.psms`, the Linux desktop entry `dev.papamo.psms.desktop`, the Windows install folder `Papamo SMS`, its `pSMS.lnk` shortcuts and the open-at-login registry value `pSMS`. The Dock and Finder name comes from `CFBundleName` and `CFBundleDisplayName` in `packaging/macos/build-dmg.sh`.
-- The Windows notification sender ID `pSMS`, the shared iCloud Shortcut named pSMS and the `examples/pSMS-*.shortcut` templates.
-- Protocol and storage names: `/.well-known/psms`, `psms-contact-v1`, `x-psms-inbox`, data folders, keychain items, `papamo.dev/sms` and the authenticator vault salt `psms`.
-- The "pSMS test one" text inside the shared encrypted test vector.
-
-Renaming any of the bundle, install or Shortcut names needs a migration: ship both names for a few releases, move the old entry on first launch, then drop it.
+New Mac downloads contain `pVault.app`. An existing `pSMS.app` keeps its file name, and `src/updater.rs` changes the name it shows in the Dock. The Windows installer replaces the old `pSMS.lnk` shortcuts with `pVault.lnk`.
 
 The GitHub repository is `Papamo-Development/pvault`. Installed apps still ask for `keenplify/psms` and `Papamo-Development/psms`, which GitHub redirects as long as no new repository takes either name.
 

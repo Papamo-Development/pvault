@@ -16,6 +16,7 @@ mod hook_store;
 mod hosted_login;
 #[path = "../../src/kit.rs"]
 mod kit;
+mod launch;
 mod login;
 mod mac_contacts;
 mod mac_messages;
@@ -28,6 +29,7 @@ mod relay;
 mod replies;
 mod setup;
 mod vault_view;
+mod watch;
 use archive::Thread;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -284,7 +286,7 @@ impl Dashboard {
                     }
                     Ok(v) => {
                         s.update_status = format!(
-                            "Version {v} is ready. Restart now or reopen pSMS to apply it."
+                            "Version {v} is ready. Restart now or reopen pVault to apply it."
                         );
                         s.update = Some(v);
                         if s.auto_update {
@@ -413,9 +415,9 @@ impl Dashboard {
                         .ok_or_else(|| "papamo.dev didn't issue a browser token.".to_string())
                 }),
             (None, Some(key), Some(api)) => app_tokens::issue(&self.db, "browser", Some(7))
-                .map(|t| serde_json::json!({"token": t, "key": key, "server": api.base(), "username": "pSMS on this computer"}))
+                .map(|t| serde_json::json!({"token": t, "key": key, "server": api.base(), "username": "pVault on this computer"}))
                 .map_err(|_| "Could not create a browser token.".to_string()),
-            (None, None, _) => Err("Unlock pSMS first, then choose Connect in the extension again.".into()),
+            (None, None, _) => Err("Unlock pVault first, then choose Connect in the extension again.".into()),
             (None, Some(_), None) => Err("Start the archive service, then choose Connect in the extension again.".into()),
         };
         match grant {
@@ -507,7 +509,7 @@ impl Dashboard {
                         })
                         .collect();
                     let path = dir.join(if safe.is_empty() {
-                        "pSMS file".into()
+                        "pVault file".into()
                     } else {
                         safe
                     });
@@ -732,14 +734,33 @@ impl Dashboard {
             self.alert_seen.clear();
             self.alert_source = Some(source);
         }
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or_default();
         let _ = self.db.execute_batch(
             "CREATE TABLE IF NOT EXISTS desktop_alerted(id TEXT PRIMARY KEY, at INTEGER NOT NULL DEFAULT (unixepoch()));
              DELETE FROM desktop_alerted WHERE at < unixepoch() - 86400;",
         );
+        let fresh = self.fresh_texts(primed);
+        let alerts = otp::alerts_enabled(&self.db);
+        let codes = otp::enabled(&self.db);
+        for text in fresh.into_iter().take(5) {
+            announce(text, alerts, codes);
+        }
+    }
+    /// The name and photo a new text is announced with.
+    fn sender(&self, thread: &Thread) -> (String, Option<(String, String)>) {
+        let entry = thread.contact.as_ref().and_then(|c| self.cards.get(c));
+        let name = entry
+            .map(|e| e.card.name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| thread.title.clone());
+        let photo = entry.and_then(|e| e.card.photo.clone());
+        (name, photo)
+    }
+    /// Unannounced texts from the last few minutes, once each, even across restarts.
+    fn fresh_texts(&mut self, primed: bool) -> Vec<FreshText> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or_default();
         let mut fresh = Vec::new();
         for thread in &self.threads {
             for mail in thread.items.iter().filter(|m| !m.outgoing) {
@@ -747,40 +768,14 @@ impl Dashboard {
                 if !self.alert_seen.insert(mail.id.clone()) || !primed || now - mail.at > 300 {
                     continue;
                 }
-                let first = self
-                    .db
-                    .execute(
-                        "INSERT OR IGNORE INTO desktop_alerted(id) VALUES(?1)",
-                        [&mail.id],
-                    )
-                    .is_ok_and(|n| n == 1);
-                if !first {
+                if !first_alert(&self.db, &mail.id) {
                     continue;
                 }
-                let entry = thread.contact.as_ref().and_then(|c| self.cards.get(c));
-                let name = entry
-                    .map(|e| e.card.name.clone())
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or_else(|| thread.title.clone());
-                let photo = entry.and_then(|e| e.card.photo.clone());
+                let (name, photo) = self.sender(thread);
                 fresh.push((mail.id.clone(), name, mail.text.clone(), mail.locked, photo));
             }
         }
-        let alerts = otp::alerts_enabled(&self.db);
-        let codes = otp::enabled(&self.db);
-        for (id, name, text, locked, photo) in fresh.into_iter().take(5) {
-            if let Some(code) = otp::code(&text).filter(|_| codes && !locked) {
-                // Codes get their own notification with Copy and Type, on every system.
-                otp::announce(&id, &name, &code);
-            } else if !alerts || cfg!(target_os = "macos") {
-                // On a Mac, Messages already notifies for every text.
-            } else if locked {
-                otp::alert(&id, "New text", "Unlock pSMS to read it.", None);
-            } else {
-                let body: String = text.chars().take(180).collect();
-                otp::alert(&id, &name, &body, photo.as_ref());
-            }
-        }
+        fresh
     }
     /// The open conversation counts as read once its messages can be read.
     fn mark_selected_read(&mut self) {
@@ -1854,52 +1849,67 @@ impl Dashboard {
             pane = pane.child(banner);
         }
         if self.composing {
-            return pane
+            return self.compose_view(pane, cx);
+        }
+        pane = pane.child(self.conversation_bar(thread, cx));
+        pane = match thread {
+            Some(t) => pane.child(self.conversation(t, cx)),
+            None => pane.child(self.empty_inbox(cx)),
+        };
+        pane.child(self.reply_bar(thread, cx))
+    }
+    fn compose_view(&self, pane: Div, cx: &mut Context<Self>) -> Div {
+        pane.child(
+            div()
+                .h_flex()
+                .items_center()
+                .gap_3()
+                .px_5()
+                .py_3()
+                .bg(self.color(0xf9fafb))
+                .border_b_1()
+                .border_color(self.color(0xdce0e5))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child("To:"))
+                .child(div().flex_1().child(Input::new(&self.new_to)))
+                .child(
+                    Button::new("compose-cancel")
+                        .label("Cancel")
+                        .ghost()
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.composing = false;
+                            cx.notify()
+                        })),
+                ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .p_5()
+                .text_color(self.color(MUTED))
+                .child("Your Mac sends this through Messages, as a text from your phone number."),
+        )
+        .child(
+            div()
+                .border_t_1()
+                .border_color(self.color(0xdce0e5))
+                .p_3()
                 .child(
                     div()
                         .h_flex()
-                        .items_center()
-                        .gap_3()
-                        .px_5()
-                        .py_3()
-                        .bg(self.color(0xf9fafb))
-                        .border_b_1()
-                        .border_color(self.color(0xdce0e5))
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child("To:"))
-                        .child(div().flex_1().child(Input::new(&self.new_to)))
+                        .gap_2()
+                        .child(div().flex_1().child(Input::new(&self.reply)))
                         .child(
-                            Button::new("compose-cancel")
-                                .label("Cancel")
-                                .ghost()
-                                .on_click(cx.listener(|s, _, _, cx| {
-                                    s.composing = false;
-                                    cx.notify()
-                                })),
+                            Button::new("compose-send")
+                                .primary()
+                                .label(if self.sending { "Sending…" } else { "Send" })
+                                .disabled(self.sending)
+                                .on_click(cx.listener(|s, _, w, cx| s.send_reply(w, cx))),
                         ),
-                )
-                .child(div().flex_1().p_5().text_color(self.color(MUTED)).child(
-                    "Your Mac sends this through Messages, as a text from your phone number.",
-                ))
-                .child(
-                    div()
-                        .border_t_1()
-                        .border_color(self.color(0xdce0e5))
-                        .p_3()
-                        .child(
-                            div()
-                                .h_flex()
-                                .gap_2()
-                                .child(div().flex_1().child(Input::new(&self.reply)))
-                                .child(
-                                    Button::new("compose-send")
-                                        .primary()
-                                        .label(if self.sending { "Sending…" } else { "Send" })
-                                        .disabled(self.sending)
-                                        .on_click(cx.listener(|s, _, w, cx| s.send_reply(w, cx))),
-                                ),
-                        ),
-                );
-        }
+                ),
+        )
+    }
+    /// The contact's name and photo above the conversation, and a way to unlock it.
+    fn conversation_bar(&self, thread: Option<&Thread>, cx: &mut Context<Self>) -> Div {
         let entry = thread
             .and_then(|t| t.contact.as_ref())
             .and_then(|c| self.cards.get(c));
@@ -1909,285 +1919,310 @@ impl Dashboard {
             .or_else(|| thread.map(|t| t.title.clone()))
             .unwrap_or_else(|| "Inbox".into());
         let can_open = thread.is_some_and(|t| !t.items[0].locked);
-        pane = pane.child(
-            div()
-                .h_flex()
-                .items_center()
-                .justify_between()
-                .px_5()
-                .py_3()
-                .bg(self.color(0xf9fafb))
-                .border_b_1()
-                .border_color(self.color(0xdce0e5))
-                .child(
-                    div()
-                        .id("contact-open")
-                        .h_flex()
-                        .items_center()
-                        .gap_2()
-                        .px_2()
-                        .py_1()
-                        .rounded_lg()
-                        .when(can_open, |d| {
-                            d.cursor_pointer()
-                                .hover(|d| d.bg(rgb(if self.dark { 0x2c2f36 } else { 0xeceff3 })))
-                                .on_click(cx.listener(|s, _, _, cx| {
-                                    s.card_open = !s.card_open;
-                                    s.card_editing = false;
-                                    cx.notify()
-                                }))
-                        })
-                        .child(self.avatar(entry, title.chars().take(1).collect(), 30., false))
-                        .child(
-                            div()
-                                .text_lg()
-                                .truncate()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(title),
-                        )
-                        .when(can_open, |d| d.child(self.caption("›"))),
-                )
-                .when(self.needs_archive_connection(), |bar| {
-                    bar.child(
-                        button("unlock-switch", "Connect archive").on_click(cx.listener(
-                            |s, _, _, cx| {
-                                s.unlock_box = true;
-                                s.notice.clear();
-                                cx.notify();
-                            },
-                        )),
-                    )
-                }),
-        );
-        if let Some(t) = thread {
-            let shown = (Some(t.key.clone()), t.items.len());
-            if *self.reading_shown.borrow() != shown {
-                *self.reading_shown.borrow_mut() = shown;
-                self.reading_scroll.scroll_to_bottom();
-            }
-            let mut feed = div()
-                .id("reading-pane")
-                .v_flex()
-                .min_h_0()
-                .flex_1()
-                .overflow_y_scroll()
-                .track_scroll(&self.reading_scroll)
-                .p_6()
-                .gap_4();
-            for (i, m) in t.items.iter().rev().enumerate() {
-                let id = m.id.clone();
-                let starred = m.starred;
-                let text = if m.locked {
-                    if m.pgp {
-                        "Encrypted with OpenPGP".into()
-                    } else {
-                        "This message is encrypted.".into()
-                    }
-                } else {
-                    m.text.clone()
-                };
-                let mut actions = div()
+        div()
+            .h_flex()
+            .items_center()
+            .justify_between()
+            .px_5()
+            .py_3()
+            .bg(self.color(0xf9fafb))
+            .border_b_1()
+            .border_color(self.color(0xdce0e5))
+            .child(
+                div()
+                    .id("contact-open")
                     .h_flex()
                     .items_center()
                     .gap_2()
-                    .child(self.caption(m.time.clone()))
+                    .px_2()
+                    .py_1()
+                    .rounded_lg()
+                    .when(can_open, |d| {
+                        d.cursor_pointer()
+                            .hover(|d| d.bg(rgb(if self.dark { 0x2c2f36 } else { 0xeceff3 })))
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.card_open = !s.card_open;
+                                s.card_editing = false;
+                                cx.notify()
+                            }))
+                    })
+                    .child(self.avatar(entry, title.chars().take(1).collect(), 30., false))
                     .child(
-                        Button::new(("star", i))
-                            .icon(if starred {
-                                IconName::StarOff
-                            } else {
-                                IconName::Star
-                            })
-                            .ghost()
-                            .label(if starred { "Unstar" } else { "Star" })
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                if !(if s.external {
-                                    setup::cli(&s.path)
-                                        .and_then(|mut cmd| {
-                                            cmd.args([
-                                                "storage",
-                                                "desktop-star",
-                                                &id,
-                                                &(!starred).to_string(),
-                                            ])
-                                            .output()
-                                        })
-                                        .is_ok_and(|out| out.status.success())
-                                } else if let Some(hosted) = &s.hosted {
-                                    let done = hosted.star(&id, !starred).is_ok();
-                                    s.hosted_seen = None;
-                                    done
-                                } else {
-                                    s.api().is_some_and(|api| api.star(&id, !starred).is_ok())
-                                }) {
-                                    s.notice = "Could not change this star.".into()
-                                }
-                                s.refresh();
-                                cx.notify()
-                            })),
-                    );
-                if m.pgp {
-                    let text = m.text.clone();
-                    actions = actions.child(
-                        Button::new(("copy", i))
-                            .icon(IconName::Copy)
-                            .ghost()
-                            .label("Copy ciphertext")
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                                s.notice = "Ciphertext copied.".into();
-                                cx.notify()
-                            })),
+                        div()
+                            .text_lg()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
                     )
-                }
-                // Replies from this computer sit on the right in blue, as in Messages.
-                let outgoing = m.outgoing;
-                let mut column = div()
-                    .v_flex()
-                    .when(outgoing, |d| d.items_end())
-                    .when(!outgoing, |d| d.items_start())
-                    .gap_1()
-                    .child(actions);
-                // In a group chat, who said it.
-                if let Some(from) = &m.from {
-                    let name = self
-                        .session_key
-                        .as_ref()
-                        .map(|k| replies::contact_id(from, k))
-                        .and_then(|c| self.cards.get(&c))
-                        .map(|e| e.card.name.clone())
-                        .filter(|n| !n.is_empty())
-                        .unwrap_or_else(|| from.clone());
-                    column = column.child(self.caption(name));
-                }
-                // The message this one replies to, quoted.
-                if let Some(quoted) = m
-                    .reply_to
-                    .as_ref()
-                    .and_then(|r| t.items.iter().find(|x| &x.id == r))
-                {
-                    let line: String = quoted.text.chars().take(80).collect();
-                    column = column.child(
-                        div()
-                            .max_w(px(520.))
-                            .px_3()
-                            .border_l_2()
-                            .border_color(self.color(0xd3d8df))
-                            .text_sm()
-                            .text_color(self.color(MUTED))
-                            .child(format!("↪ {line}")),
-                    );
-                }
-                // Photos inline; other files as a button that saves them.
-                for (index, (mime, name, left_out)) in m.files.iter().enumerate() {
-                    if *left_out {
-                        column =
-                            column.child(self.caption(format!("{name} was too large to copy.")));
-                    } else if mime.starts_with("image/") {
-                        self.want_photo(&m.id, index, mime, cx);
-                        let photo = self
-                            .photos
-                            .borrow()
-                            .get(&(m.id.clone(), index))
-                            .cloned()
-                            .flatten();
-                        column = column.child(match photo {
-                            Some(image) => div()
-                                .rounded_xl()
-                                .overflow_hidden()
-                                .child(img(image).max_w(px(320.)).max_h(px(320.))),
-                            None => div()
-                                .w(px(220.))
-                                .h(px(150.))
-                                .rounded_xl()
-                                .bg(self.color(0xe9eaee))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_color(self.color(MUTED))
-                                .child("Opening photo…"),
-                        });
-                    } else {
-                        let (id, name) = (m.id.clone(), name.clone());
-                        column = column.child(
-                            Button::new(("file", i * 16 + index))
-                                .icon(IconName::ArrowDown)
-                                .label(format!("Save {name}"))
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    s.save_file(id.clone(), index, name.clone(), cx);
-                                    cx.notify()
-                                })),
-                        );
-                    }
-                }
-                if !text.trim().is_empty() || m.files.is_empty() {
-                    column = column.child(
-                        div()
-                            .max_w(px(520.))
-                            .px_4()
-                            .py_2()
-                            .rounded_xl()
-                            .when(outgoing, |d| d.bg(rgb(0x0a7cff)).text_color(rgb(0xffffff)))
-                            .when(!outgoing, |d| d.bg(self.color(0xe9eaee)))
-                            .child(text),
-                    );
-                }
-                if m.edited {
-                    column = column.child(self.caption("Edited"));
-                }
-                // Tapbacks, as Messages shows them under the bubble.
-                if !m.reactions.is_empty() {
-                    let line = m
-                        .reactions
-                        .iter()
-                        .map(|(kind, who)| {
-                            let who = if who == "me" {
-                                "You".to_string()
-                            } else {
-                                self.session_key
-                                    .as_ref()
-                                    .map(|k| replies::contact_id(who, k))
-                                    .and_then(|c| self.cards.get(&c))
-                                    .map(|e| e.card.name.clone())
-                                    .filter(|n| !n.is_empty())
-                                    .unwrap_or_else(|| who.clone())
-                            };
-                            format!("{} {who}", archive::reaction_emoji(kind))
-                        })
-                        .collect::<Vec<_>>()
-                        .join(" · ");
-                    column = column.child(self.caption(line));
-                }
-                feed = feed.child(column);
-            }
-            pane = pane.child(feed);
-        } else {
-            pane = pane.child(
-                div()
-                    .v_flex()
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .gap_3()
-                    .p_5()
-                    .child(img(self.logo.clone()).size(px(60.)))
-                    .child(self.heading(if self.starred {
-                        "No starred messages"
-                    } else {
-                        "Your inbox is ready"
-                    }))
-                    .child(self.caption(if self.starred {
-                        "Star a message to find it here."
-                    } else {
-                        "Messages appear here when a connected device sends them."
-                    }))
-                    .child(
-                        button("connect", "Connect a phone")
-                            .on_click(cx.listener(|s, _, _, cx| s.open_setup(cx))),
-                    ),
-            );
+                    .when(can_open, |d| d.child(self.caption("›"))),
+            )
+            .when(self.needs_archive_connection(), |bar| {
+                bar.child(
+                    button("unlock-switch", "Connect archive").on_click(cx.listener(
+                        |s, _, _, cx| {
+                            s.unlock_box = true;
+                            s.notice.clear();
+                            cx.notify();
+                        },
+                    )),
+                )
+            })
+    }
+    fn conversation(&self, t: &Thread, cx: &mut Context<Self>) -> Stateful<Div> {
+        let shown = (Some(t.key.clone()), t.items.len());
+        if *self.reading_shown.borrow() != shown {
+            *self.reading_shown.borrow_mut() = shown;
+            self.reading_scroll.scroll_to_bottom();
         }
-        let can_reply = replies::SUPPORTED
+        let mut feed = div()
+            .id("reading-pane")
+            .v_flex()
+            .min_h_0()
+            .flex_1()
+            .overflow_y_scroll()
+            .track_scroll(&self.reading_scroll)
+            .p_6()
+            .gap_4();
+        for (i, m) in t.items.iter().rev().enumerate() {
+            feed = feed.child(self.message(t, i, m, cx));
+        }
+        feed
+    }
+    fn message(&self, t: &Thread, i: usize, m: &archive::Mail, cx: &mut Context<Self>) -> Div {
+        let actions = self.message_actions(i, m, cx);
+        // Replies from this computer sit on the right in blue, as in Messages.
+        let outgoing = m.outgoing;
+        let mut column = div()
+            .v_flex()
+            .when(outgoing, |d| d.items_end())
+            .when(!outgoing, |d| d.items_start())
+            .gap_1()
+            .child(actions);
+        // In a group chat, who said it.
+        if let Some(from) = &m.from {
+            let name = self.contact_name(from);
+            column = column.child(self.caption(name));
+        }
+        // The message this one replies to, quoted.
+        if let Some(quoted) = m
+            .reply_to
+            .as_ref()
+            .and_then(|r| t.items.iter().find(|x| &x.id == r))
+        {
+            column = column.child(self.quote(quoted));
+        }
+        // Photos inline; other files as a button that saves them.
+        for index in 0..m.files.len() {
+            column = column.child(self.attachment(i, m, index, cx));
+        }
+        if let Some(bubble) = self.bubble(m) {
+            column = column.child(bubble);
+        }
+        if m.edited {
+            column = column.child(self.caption("Edited"));
+        }
+        // Tapbacks, as Messages shows them under the bubble.
+        if !m.reactions.is_empty() {
+            column = column.child(self.caption(self.reactions(m)));
+        }
+        column
+    }
+    /// The name on the contact card for a phone number or email, or the address itself.
+    fn contact_name(&self, address: &str) -> String {
+        self.session_key
+            .as_ref()
+            .map(|k| replies::contact_id(address, k))
+            .and_then(|c| self.cards.get(&c))
+            .map(|e| e.card.name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| address.to_owned())
+    }
+    /// Stars or unstars a message wherever the shown inbox keeps it.
+    fn set_star(&mut self, id: &str, starred: bool) -> bool {
+        if self.external {
+            setup::cli(&self.path)
+                .and_then(|mut cmd| {
+                    cmd.args(["storage", "desktop-star", id, &(starred).to_string()])
+                        .output()
+                })
+                .is_ok_and(|out| out.status.success())
+        } else if let Some(hosted) = &self.hosted {
+            let done = hosted.star(id, starred).is_ok();
+            self.hosted_seen = None;
+            done
+        } else {
+            self.api().is_some_and(|api| api.star(id, starred).is_ok())
+        }
+    }
+    fn message_actions(&self, i: usize, m: &archive::Mail, cx: &mut Context<Self>) -> Div {
+        let id = m.id.clone();
+        let starred = m.starred;
+        let mut actions = div()
+            .h_flex()
+            .items_center()
+            .gap_2()
+            .child(self.caption(m.time.clone()))
+            .child(
+                Button::new(("star", i))
+                    .icon(if starred {
+                        IconName::StarOff
+                    } else {
+                        IconName::Star
+                    })
+                    .ghost()
+                    .label(if starred { "Unstar" } else { "Star" })
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        if !s.set_star(&id, !starred) {
+                            s.notice = "Could not change this star.".into()
+                        }
+                        s.refresh();
+                        cx.notify()
+                    })),
+            );
+        if m.pgp {
+            let text = m.text.clone();
+            actions = actions.child(
+                Button::new(("copy", i))
+                    .icon(IconName::Copy)
+                    .ghost()
+                    .label("Copy ciphertext")
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                        s.notice = "Ciphertext copied.".into();
+                        cx.notify()
+                    })),
+            )
+        }
+        actions
+    }
+    fn quote(&self, quoted: &archive::Mail) -> Div {
+        let line: String = quoted.text.chars().take(80).collect();
+        div()
+            .max_w(px(520.))
+            .px_3()
+            .border_l_2()
+            .border_color(self.color(0xd3d8df))
+            .text_sm()
+            .text_color(self.color(MUTED))
+            .child(format!("↪ {line}"))
+    }
+    fn attachment(
+        &self,
+        i: usize,
+        m: &archive::Mail,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (mime, name, left_out) = &m.files[index];
+        if *left_out {
+            return self
+                .caption(format!("{name} was too large to copy."))
+                .into_any_element();
+        }
+        if mime.starts_with("image/") {
+            self.want_photo(&m.id, index, mime, cx);
+            return self.photo(&m.id, index).into_any_element();
+        }
+        let (id, name) = (m.id.clone(), name.clone());
+        Button::new(("file", i * 16 + index))
+            .icon(IconName::ArrowDown)
+            .label(format!("Save {name}"))
+            .on_click(cx.listener(move |s, _, _, cx| {
+                s.save_file(id.clone(), index, name.clone(), cx);
+                cx.notify()
+            }))
+            .into_any_element()
+    }
+    fn photo(&self, id: &str, index: usize) -> Div {
+        let photo = self
+            .photos
+            .borrow()
+            .get(&(id.to_owned(), index))
+            .cloned()
+            .flatten();
+        match photo {
+            Some(image) => div()
+                .rounded_xl()
+                .overflow_hidden()
+                .child(img(image).max_w(px(320.)).max_h(px(320.))),
+            None => div()
+                .w(px(220.))
+                .h(px(150.))
+                .rounded_xl()
+                .bg(self.color(0xe9eaee))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(self.color(MUTED))
+                .child("Opening photo…"),
+        }
+    }
+    /// The message's text, unless it only carries files.
+    fn bubble(&self, m: &archive::Mail) -> Option<Div> {
+        let outgoing = m.outgoing;
+        let text = if m.locked {
+            if m.pgp {
+                "Encrypted with OpenPGP".into()
+            } else {
+                "This message is encrypted.".into()
+            }
+        } else {
+            m.text.clone()
+        };
+        if text.trim().is_empty() && !m.files.is_empty() {
+            return None;
+        }
+        Some(
+            div()
+                .max_w(px(520.))
+                .px_4()
+                .py_2()
+                .rounded_xl()
+                .when(outgoing, |d| d.bg(rgb(0x0a7cff)).text_color(rgb(0xffffff)))
+                .when(!outgoing, |d| d.bg(self.color(0xe9eaee)))
+                .child(text),
+        )
+    }
+    fn reactions(&self, m: &archive::Mail) -> String {
+        m.reactions
+            .iter()
+            .map(|(kind, who)| {
+                let who = if who == "me" {
+                    "You".to_string()
+                } else {
+                    self.contact_name(who)
+                };
+                format!("{} {who}", archive::reaction_emoji(kind))
+            })
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+    fn empty_inbox(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .v_flex()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .p_5()
+            .child(img(self.logo.clone()).size(px(60.)))
+            .child(self.heading(if self.starred {
+                "No starred messages"
+            } else {
+                "Your inbox is ready"
+            }))
+            .child(self.caption(if self.starred {
+                "Star a message to find it here."
+            } else {
+                "Messages appear here when a connected device sends them."
+            }))
+            .child(
+                button("connect", "Connect a phone")
+                    .on_click(cx.listener(|s, _, _, cx| s.open_setup(cx))),
+            )
+    }
+    fn can_reply(&self, thread: Option<&Thread>) -> bool {
+        replies::SUPPORTED
             && self.session_key.is_some()
             && !self.external
             && thread.is_some_and(|t| {
@@ -2196,88 +2231,97 @@ impl Dashboard {
                         || t.chat
                             .as_ref()
                             .is_some_and(|(_, d)| d["identifier"].is_string()))
-            });
-        let hint = if !replies::SUPPORTED {
-            "Replies need pSMS for Mac, which sends through the Messages app."
+            })
+    }
+    fn reply_hint(&self) -> &'static str {
+        if !replies::SUPPORTED {
+            "Replies need pVault for Mac, which sends through the Messages app."
         } else if self.session_key.is_none() {
             "Unlock the archive to reply."
         } else {
             "Choose a conversation with a phone number to reply."
+        }
+    }
+    fn reply_bar(&self, thread: Option<&Thread>, cx: &mut Context<Self>) -> Div {
+        let can_reply = self.can_reply(thread);
+        div()
+            .border_t_1()
+            .border_color(self.color(0xdce0e5))
+            .p_3()
+            .child(if can_reply {
+                self.reply_controls(cx)
+            } else {
+                div()
+                    .rounded_full()
+                    .bg(self.color(0xf3f4f6))
+                    .px_4()
+                    .py_2()
+                    .text_color(self.color(MUTED))
+                    .child(self.reply_hint())
+            })
+            .when(can_reply && self.later_open, |d| {
+                d.child(self.send_later(cx))
+            })
+    }
+    fn reply_controls(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .h_flex()
+            .gap_2()
+            .child(
+                Button::new("reply-attach")
+                    .icon(IconName::Plus)
+                    .ghost()
+                    .tooltip("Send a photo or file")
+                    .disabled(self.sending)
+                    .on_click(cx.listener(|s, _, w, cx| s.send_attachment(w, cx))),
+            )
+            .child(div().flex_1().child(Input::new(&self.reply)))
+            .child(
+                Button::new("reply-later")
+                    .label("Later")
+                    .ghost()
+                    .disabled(self.sending)
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.later_open = !s.later_open;
+                        cx.notify()
+                    })),
+            )
+            .child(
+                Button::new("reply-send")
+                    .primary()
+                    .label(if self.sending { "Sending…" } else { "Send" })
+                    .disabled(self.sending)
+                    .on_click(cx.listener(|s, _, w, cx| s.send_reply(w, cx))),
+            )
+    }
+    fn send_later(&self, cx: &mut Context<Self>) -> Div {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or_default();
+        // Local times for tonight and tomorrow morning, from the archive's clock.
+        let local = |sql: &str| -> i64 {
+            self.db
+                .query_row(sql, [], |r| r.get(0))
+                .unwrap_or(now + 3600)
         };
-        pane.child(
-            div()
-                .border_t_1()
-                .border_color(self.color(0xdce0e5))
-                .p_3()
-                .child(if can_reply {
-                    div()
-                        .h_flex()
-                        .gap_2()
-                        .child(
-                            Button::new("reply-attach")
-                                .icon(IconName::Plus)
-                                .ghost()
-                                .tooltip("Send a photo or file")
-                                .disabled(self.sending)
-                                .on_click(cx.listener(|s, _, w, cx| s.send_attachment(w, cx))),
-                        )
-                        .child(div().flex_1().child(Input::new(&self.reply)))
-                        .child(
-                            Button::new("reply-later")
-                                .label("Later")
-                                .ghost()
-                                .disabled(self.sending)
-                                .on_click(cx.listener(|s, _, _, cx| {
-                                    s.later_open = !s.later_open;
-                                    cx.notify()
-                                })),
-                        )
-                        .child(
-                            Button::new("reply-send")
-                                .primary()
-                                .label(if self.sending { "Sending…" } else { "Send" })
-                                .disabled(self.sending)
-                                .on_click(cx.listener(|s, _, w, cx| s.send_reply(w, cx))),
-                        )
-                } else {
-                    div()
-                        .rounded_full()
-                        .bg(self.color(0xf3f4f6))
-                        .px_4()
-                        .py_2()
-                        .text_color(self.color(MUTED))
-                        .child(hint)
-                })
-                .when(can_reply && self.later_open, |d| {
-                    let now = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_secs() as i64)
-                        .unwrap_or_default();
-                    // Local times for tonight and tomorrow morning, from the archive's clock.
-                    let local = |sql: &str| -> i64 {
-                        self.db
-                            .query_row(sql, [], |r| r.get(0))
-                            .unwrap_or(now + 3600)
-                    };
-                    let tonight = local("SELECT CASE WHEN strftime('%H','now','localtime') < '20' THEN unixepoch(date('now','localtime')||' 20:00','utc') ELSE unixepoch(date('now','localtime','+1 day')||' 20:00','utc') END");
-                    let morning = local("SELECT unixepoch(date('now','localtime','+1 day')||' 09:00','utc')");
-                    let choice = |id: &'static str, label: &'static str, at: i64| {
-                        Button::new(id).label(label).on_click(
-                            cx.listener(move |s, _, w, cx| s.schedule_reply(at, w, cx)),
-                        )
-                    };
-                    d.child(
-                        div()
-                            .h_flex()
-                            .gap_2()
-                            .mt_2()
-                            .child(self.caption("Send later:"))
-                            .child(choice("later-hour", "In 1 hour", now + 3600))
-                            .child(choice("later-tonight", "Tonight, 8 PM", tonight))
-                            .child(choice("later-morning", "Tomorrow, 9 AM", morning)),
-                    )
-                }),
-        )
+        let tonight = local(
+            "SELECT CASE WHEN strftime('%H','now','localtime') < '20' THEN unixepoch(date('now','localtime')||' 20:00','utc') ELSE unixepoch(date('now','localtime','+1 day')||' 20:00','utc') END",
+        );
+        let morning = local("SELECT unixepoch(date('now','localtime','+1 day')||' 09:00','utc')");
+        let choice = |id: &'static str, label: &'static str, at: i64| {
+            Button::new(id)
+                .label(label)
+                .on_click(cx.listener(move |s, _, w, cx| s.schedule_reply(at, w, cx)))
+        };
+        div()
+            .h_flex()
+            .gap_2()
+            .mt_2()
+            .child(self.caption("Send later:"))
+            .child(choice("later-hour", "In 1 hour", now + 3600))
+            .child(choice("later-tonight", "Tonight, 8 PM", tonight))
+            .child(choice("later-morning", "Tomorrow, 9 AM", morning))
     }
     /// Sends the typed reply through Messages, then keeps a sealed copy in this archive.
     fn send_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2395,6 +2439,26 @@ impl Dashboard {
         }
     }
 }
+/// A text to announce: its ID, sender, words, whether it is locked, and the sender's photo.
+type FreshText = (String, String, String, bool, Option<(String, String)>);
+/// Records that a text was announced. False when it already had been.
+fn first_alert(db: &Connection, id: &str) -> bool {
+    db.execute("INSERT OR IGNORE INTO desktop_alerted(id) VALUES(?1)", [id])
+        .is_ok_and(|n| n == 1)
+}
+fn announce((id, name, text, locked, photo): FreshText, alerts: bool, codes: bool) {
+    if let Some(code) = otp::code(&text).filter(|_| codes && !locked) {
+        // Codes get their own notification with Copy and Type, on every system.
+        otp::announce(&id, &name, &code);
+    } else if !alerts || cfg!(target_os = "macos") {
+        // On a Mac, Messages already notifies for every text.
+    } else if locked {
+        otp::alert(&id, "New text", "Unlock pVault to read it.", None);
+    } else {
+        let body: String = text.chars().take(180).collect();
+        otp::alert(&id, &name, &body, photo.as_ref());
+    }
+}
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let open = self.workspace_open();
@@ -2417,7 +2481,7 @@ impl Render for Dashboard {
                     .px_4()
                     .py_2()
                     .items_center()
-                    .child(format!("pSMS {version} is ready to install."))
+                    .child(format!("pVault {version} is ready to install."))
                     .child(
                         button("apply-update", "Restart to update")
                             .disabled(self.updating)
@@ -2440,20 +2504,8 @@ impl Render for Dashboard {
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Desktop shortcuts launch this GUI binary directly. The CLI owns archive initialization.
-    let at_login = std::env::args_os().nth(1).is_some_and(|a| a == login::ARG);
-    if std::env::args_os().len() == 1 || (at_login && std::env::args_os().len() == 2) {
-        let path = std::env::current_exe()?
-            .with_file_name(format!("psms{}", std::env::consts::EXE_SUFFIX));
-        let mut cli = std::process::Command::new(path);
-        if at_login {
-            cli.env(login::ENV, "1");
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cli.creation_flags(0x08000000); // CREATE_NO_WINDOW
-        }
-        cli.arg("desktop").spawn()?;
+    if let Some(at_login) = launch::opened_directly() {
+        launch::through_cli(at_login)?;
         return Ok(());
     }
     let mut args = std::env::args_os().skip(1);
@@ -2462,15 +2514,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         args.next()
             .ok_or("open this application using psms desktop or psms settings")?,
     );
-    let suffix = |ext: &str| {
-        let mut s = path.as_os_str().to_os_string();
-        s.push(ext);
-        PathBuf::from(s)
-    };
     // One pSMS window per archive. A second launch asks the running one to come forward
     // (and open Settings if that's what was asked for), then quits.
-    let show_request = suffix(".window.show");
-    let instance = std::fs::File::create(suffix(".window.lock"))?;
+    let show_request = launch::suffixed(&path, ".window.show");
+    let instance = std::fs::File::create(launch::suffixed(&path, ".window.lock"))?;
     if instance.try_lock().is_err() {
         std::fs::write(
             &show_request,
@@ -2479,450 +2526,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let _ = std::fs::remove_file(&show_request);
-    let external = suffix(".storage.json").try_exists()?;
-    let settings_path = if external {
-        suffix(".settings.sqlite3")
-    } else {
-        path.clone()
-    };
-    let db = Connection::open_with_flags(&settings_path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    db.execute_batch("PRAGMA foreign_keys=ON; CREATE TABLE IF NOT EXISTS desktop_preferences(id INTEGER PRIMARY KEY,starred_only INTEGER NOT NULL)")?;
-    // The service creates this too; an older service may not have yet.
-    if !external {
-        db.execute_batch("CREATE TABLE IF NOT EXISTS message_reads(message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, read_at INTEGER NOT NULL DEFAULT (unixepoch()))")?;
-    }
-    let only_starred = db.query_row(
-        "SELECT coalesce((SELECT starred_only FROM desktop_preferences WHERE id=1),0)",
-        [],
-        |r| r.get(0),
-    )?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS desktop_setup(id INTEGER PRIMARY KEY,step INTEGER DEFAULT 0,completed INTEGER DEFAULT 0,baseline INTEGER DEFAULT 0,folder TEXT);INSERT OR IGNORE INTO desktop_setup(id,completed) SELECT 1,EXISTS(SELECT 1 FROM messages)")?;
-    let (step, completed, baseline, folder) = db.query_row(
-        "SELECT step,completed,baseline,folder FROM desktop_setup WHERE id=1",
-        [],
-        |r| {
-            Ok((
-                r.get::<_, u8>(0)?,
-                r.get::<_, bool>(1)?,
-                r.get(2)?,
-                r.get::<_, Option<String>>(3)?.map(PathBuf::from),
-            ))
-        },
-    )?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS desktop_setup_progress(id INTEGER PRIMARY KEY CHECK(id=1),reached INTEGER NOT NULL);
-        INSERT OR IGNORE INTO desktop_setup_progress SELECT id,max(step,CASE WHEN folder IS NULL THEN 0 ELSE 2 END) FROM desktop_setup;
-        CREATE TRIGGER IF NOT EXISTS desktop_setup_reached AFTER UPDATE OF step ON desktop_setup BEGIN
-        UPDATE desktop_setup_progress SET reached=max(reached,NEW.step) WHERE id=NEW.id; END;")?;
-    let reached: u8 = db.query_row(
-        "SELECT reached FROM desktop_setup_progress WHERE id=1",
-        [],
-        |r| r.get(0),
-    )?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS desktop_appearance(id INTEGER PRIMARY KEY CHECK(id=1),dark INTEGER NOT NULL)")?;
-    let preference = db.query_row(
-        "SELECT (SELECT dark FROM desktop_appearance WHERE id=1)",
-        [],
-        |r| r.get::<_, Option<bool>>(0),
-    )?;
-    // Hosted credentials last for this app session. Resume at the account choice
-    // if storage selection was interrupted, including setups from older releases.
-    let step = if step == 1 { 0 } else { step };
-    let data_version = db.query_row("PRAGMA data_version", [], |r| r.get(0))?;
-    // A papamo.dev inbox set up in Settings → Reply from anywhere is shown, already unlocked.
-    let hosted = (!external && !settings)
-        .then(|| relay::hosted(&db))
-        .flatten()
-        .map(Arc::new);
-    // Only texts that arrive from now on are checked for one-time codes.
-    let code_rowid: i64 = if external {
-        0
-    } else {
-        db.query_row("SELECT coalesce(max(rowid),0) FROM messages", [], |r| {
-            r.get(0)
-        })?
-    };
-    if !settings {
-        relay::start(settings_path.clone());
-    }
-    gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
-        .run(move |cx| {
-            gpui_kit::init(cx);
-            if !settings {
-                otp::start();
-            }
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
-            let preferred = size(px(900.), px(620.));
-            let size = cx
-                .primary_display()
-                .map(|display| {
-                    let available = display.visible_bounds().size;
-                    size(
-                        preferred.width.min(available.width * 0.90),
-                        preferred.height.min(available.height * 0.90),
-                    )
-                })
-                .unwrap_or(preferred);
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size, cx))),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("pVault".into()),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| {
-                    let dark = preference
-                        .unwrap_or_else(|| ThemeMode::from(window.appearance()).is_dark());
-                    Theme::change(
-                        if dark {
-                            ThemeMode::Dark
-                        } else {
-                            ThemeMode::Light
-                        },
-                        Some(window),
-                        cx,
-                    );
-                    let key = cx.new(|cx| {
-                        InputState::new(window, cx)
-                            .placeholder("Recovery words")
-                            .masked(true)
-                    });
-                    let search =
-                        cx.new(|cx| InputState::new(window, cx).placeholder("Search this page"));
-                    let reply = cx.new(|cx| InputState::new(window, cx).placeholder("Message"));
-                    let new_to = cx.new(|cx| InputState::new(window, cx).placeholder("Phone number or email"));
-                    let card_fields = ["Name", "Company", "Job title", "Notes"]
-                        .map(|hint| cx.new(|cx| InputState::new(window, cx).placeholder(hint)));
-                    let endpoint = cx.new(|cx| {
-                        InputState::new(window, cx)
-                            .placeholder("archive.example.com")
-                    });
-                    let hook_url =
-                        cx.new(|cx| InputState::new(window, cx).placeholder("Receiver URL"));
-                    let delivery_url = cx.new(|cx| {
-                        InputState::new(window, cx).placeholder("https://example.com/webhook")
-                    });
-                    let hook_token = cx.new(|cx| InputState::new(window, cx).masked(true));
-                    let settings_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
-                    let relay_words = cx.new(|cx| {
-                        InputState::new(window, cx).masked(true).placeholder("Your recovery words")
-                    });
-                    let relay_url = cx.new(|cx| {
-                        InputState::new(window, cx).placeholder("https://your-tunnel.example.com/v1")
-                    });
-                    let relay_token = cx.new(|cx| {
-                        InputState::new(window, cx).masked(true).placeholder("Owner or API token")
-                    });
-                    cx.new(|cx: &mut Context<Dashboard>| {
-                        // Inputs only redraw when their owner does, so re-render on every edit.
-                        for field in [&search, &reply, &settings_search].into_iter().chain(card_fields.iter()) {
-                            cx.subscribe(
-                                field,
-                                |_, _, event: &gpui_kit::component::input::InputEvent, cx| {
-                                    if matches!(event, gpui_kit::component::input::InputEvent::Change) {
-                                        cx.notify()
-                                    }
-                                },
-                            )
-                            .detach();
-                        }
-                        // Another launch asked this window to come forward.
-                        let show = show_request.clone();
-                        cx.spawn_in(window, async move |this, cx| {
-                            loop {
-                                cx.background_executor().timer(Duration::from_millis(700)).await;
-                                // pAutofill asking to connect: ask the person here.
-                                if this.update_in(cx, |s, window, cx| {s.vault_tick(window,cx);s.ask_autofill(window, cx)}).is_err() {
-                                    break;
-                                }
-                                let Ok(wanted) = std::fs::read_to_string(&show) else { continue };
-                                let _ = std::fs::remove_file(&show);
-                                let shown = this.update_in(cx, |s, window, cx| {
-                                    if wanted.trim() == "settings" {
-                                        s.show(Screen::Settings, cx);
-                                    }
-                                    window.activate_window();
-                                    cx.activate(true);
-                                });
-                                if shown.is_err() {
-                                    break;
-                                }
-                            }
-                        })
-                        .detach();
-                        // Whether the iPhone is still sending, every ten minutes.
-                        cx.spawn(async move |this, cx| {
-                            loop {
-                                let source = this.read_with(cx, |s, _| s.files_source().map(|(i, _)| i));
-                                let Ok(source) = source else { break };
-                                if let Some(inbox) = source {
-                                    let health = cx
-                                        .background_executor()
-                                        .spawn(async move { inbox.call(reqwest::Method::GET, "/health", None).ok() })
-                                        .await;
-                                    if this
-                                        .update(cx, |s, cx| {
-                                            if health.is_some() {
-                                                s.phone_health = health;
-                                                cx.notify();
-                                            }
-                                        })
-                                        .is_err()
-                                    {
-                                        break;
-                                    }
-                                }
-                                cx.background_executor().timer(Duration::from_secs(600)).await;
-                            }
-                        })
-                        .detach();
-                        cx.spawn(async move |this,cx|{
-                            loop {
-                                if this.update(cx,|s,cx|s.check_updates(cx)).is_err(){break}
-                                cx.background_executor().timer(Duration::from_secs(3600)).await;
-                            }
-                        }).detach();
-                        cx.spawn(async move |this, cx| {
-                            loop {
-                                // A papamo.dev inbox: fetch only when something arrived or the view changed.
-                                let hosted = this.read_with(cx, |s, _| {
-                                    s.session_key.as_ref()?;
-                                    s.hosted.clone().map(|h| (h, s.page, s.starred, s.hosted_seen,s.vault_epoch()))
-                                });
-                                let Ok(hosted) = hosted else { break };
-                                if let Some((h, page, starred, seen,epoch)) = hosted {
-                                    let newest = relay::NEWEST.load(std::sync::atomic::Ordering::Relaxed);
-                                    if seen != Some((newest, page, starred)) {
-                                        let fetch = h.clone();
-                                        let result = cx
-                                            .background_executor()
-                                            .spawn(async move { fetch.page(page, archive::LIMIT as i64) })
-                                            .await;
-                                        if this
-                                            .update(cx, |s, cx| {
-                                                s.accept_hosted_page(epoch,&h,(newest,page,starred),result,cx);
-                                            })
-                                            .is_err()
-                                        {
-                                            break;
-                                        }
-                                    }
-                                }
-                                // Names and photos from this Mac's Contacts for new senders.
-                                if let Ok(Some((senders, key, settings, hosted, api))) =
-                                    this.update(cx, |s, _| s.contacts_job())
-                                {
-                                    let result = cx
-                                        .background_executor()
-                                        .spawn(async move {
-                                            let db = Connection::open(&settings).map_err(|_| "Could not open settings.".to_string())?;
-                                            mac_contacts::sync(&db, &key, &senders, |id, envelope| match (&hosted, &api) {
-                                                (Some(h), _) => h.save_device_card(id, envelope),
-                                                (None, Some(a)) => a
-                                                    .save_device_card(id, envelope)
-                                                    .map_err(|_| "Could not save a contact card.".to_string()),
-                                                (None, None) => Err("Start the archive service to save contacts.".to_string()),
-                                            })
-                                        })
-                                        .await;
-                                    if this
-                                        .update(cx, |s, cx| {
-                                            // Shown in Settings → Contacts, not as a notice every few minutes.
-                                            s.contacts_error = result.err();
-                                            s.hosted_seen = None;
-                                            s.refresh();
-                                            cx.notify();
-                                        })
-                                        .is_err()
-                                    {
-                                        break;
-                                    }
-                                }
-                                // Photos, group chats, reactions and your own sent texts from Messages.
-                                if let Ok(Some((key, settings, inbox))) = this.update(cx, |s, _| s.messages_job()) {
-                                    let result = cx
-                                        .background_executor()
-                                        .spawn(async move {
-                                            let db = Connection::open(&settings).map_err(|_| "Could not open settings.".to_string())?;
-                                            let stored = mac_messages::sync(&db, &key, &inbox)?;
-                                            // Texts that reached this Mac but not pSMS: the iPhone automation may be off.
-                                            if mac_messages::check_capture(&db, &key, &inbox).unwrap_or(0) > 0 {
-                                                otp::alert(
-                                                    "capture-missed",
-                                                    "Your iPhone stopped sending texts to pSMS",
-                                                    "A text reached this Mac but not pSMS. On your iPhone, open Shortcuts → Automation and turn pSMS Capture back on, set to Run Immediately.",
-                                                    None,
-                                                );
-                                            }
-                                            Ok::<_, String>(stored)
-                                        })
-                                        .await;
-                                    if this
-                                        .update(cx, |s, cx| {
-                                            match result {
-                                                Ok(0) => s.messages_error = None,
-                                                Ok(_) => {
-                                                    s.messages_error = None;
-                                                    s.hosted_seen = None;
-                                                    s.refresh();
-                                                }
-                                                Err(e) => s.messages_error = Some(e),
-                                            }
-                                            cx.notify();
-                                        })
-                                        .is_err()
-                                    {
-                                        break;
-                                    }
-                                }
-                                let Ok(params)=this.read_with(cx,|s,_|s.local_external().then(||(s.path.clone(),s.page,s.starred))) else {break};
-                                if let Some((path,page,starred))=params {
-                                    let result=cx.background_executor().spawn(async move {
-                                        let mut cmd=setup::cli(&path).ok()?;
-                                        cmd.args(["storage","desktop-page",&page.to_string()]);
-                                        if starred {cmd.arg("--starred");}
-                                        let out=cmd.output().ok()?;
-                                        if !out.status.success(){return None;}
-                                        serde_json::from_slice::<serde_json::Value>(&out.stdout).ok()
-                                    }).await;
-                                    if this.update(cx,|s,cx|{
-                                        if !s.accepts_external_page(page,starred){return;}
-                                        if let Some(v)=result.and_then(|v| {
-                                            let mut records=Vec::new();
-                                            for r in v["messages"].as_array()? {
-                                                let time=s.db.query_row("SELECT strftime('%Y-%m-%d %H:%M',?1,'unixepoch','localtime')",[r["archived_at"].as_i64()?],|r|r.get::<_,String>(0)).ok()?;
-                                                records.push(archive::Record{id:r["id"].as_str()?.into(),provider:r["sender"].as_str()?.into(),body:r["body"].as_str()?.into(),time:time.clone(),starred:r["starred"].as_i64()==Some(1),read:true,when:time,at:r["archived_at"].as_i64().unwrap_or_default(),..Default::default()});
-                                            }
-                                            Some((records,v["newest"].as_i64()?))
-                                        }) {s.external_page=Some((page,starred,v.0));s.external_newest=v.1;} else {s.external_page=None;s.notice="Could not reach the selected database.".into();}
-                                        s.refresh();cx.notify();
-                                    }).is_err(){break;}
-                                }
-                                cx.background_executor().timer(Duration::from_secs(4)).await;
-                                // Deliver texts other apps queued, while this Mac is open.
-                                if replies::SUPPORTED
-                                    && let Ok(Some((api, key))) = this.update(cx, |s, _| s.api().map(|a| (a, s.session_key.clone())))
-                                {
-                                    cx.background_executor()
-                                        .spawn(async move { replies::deliver(&api, key.as_deref()) })
-                                        .await;
-                                }
-                                if this
-                                    .update(cx, |s, cx| {
-                                        if let Ok(v) =
-                                            s.db.query_row("PRAGMA data_version", [], |r| {
-                                                r.get::<_, i64>(0)
-                                            })
-                                            && s.data_version != v
-                                        {
-                                            s.data_version = v;
-                                            s.refresh();
-                                            cx.notify();
-                                        }
-                                    })
-                                    .is_err()
-                                {
-                                    break;
-                                }
-                            }
-                        })
-                        .detach();
-                        let storage_file=cx.new(|cx|InputState::new(window,cx).placeholder("Path to private connection file"));
-                        let form=connect::Form::new(&db,&endpoint,window,cx);
-                        let mut s = Dashboard {vault:Default::default(),form, update:None, updating:false, checking:false, auto_update:login::launched_at_login(), update_status:"Waiting to check.".into(), checked_at:None,
-                            storage_engine:None,storage_file,migrating:false,
-                            db,
-                            external, external_page:None, external_newest:0,
-                            path,
-                            screen: if settings {
-                                Screen::Settings
-                            } else if completed {
-                                Screen::Inbox
-                            } else {
-                                Screen::Setup
-                            },
-                            dark,
-                            starred: only_starred,
-                            page: 0,
-                            older: false,
-                            threads: Vec::new(),
-                            selected: None,
-                            search,
-                            key,
-                            endpoint,
-                            hook_url,
-                            hook_token,
-                            delivery_url,
-                            relay_words,
-                            relay_url,
-                            relay_token,
-                            relay_kit: None,
-                            relay_busy: false,
-                            code_rowid,
-                            session_key: None,
-                            hosted,
-                            hosted_cards: Default::default(),
-                            hosted_chats: Default::default(),
-                            hosted_seen: None,
-                            pending_hosted: None,
-                            upsell_closed: false,
-                            upsell_never: false,
-                            reading_scroll: ScrollHandle::new(),
-                            settings_search,
-                            settings_path: settings_path.clone(),
-                            contacts_done: Default::default(),
-                            alert_seen: Default::default(),
-                            messages_error: None,
-                            contacts_error: None,
-                            phone_health: None,
-                            autofill_asked: Default::default(),
-                            health_closed: false,
-                            photos: Default::default(),
-                            alert_source: None,
-                            contacts_full_at: None,
-                            reading_shown: Default::default(),
-                            expiry: Some(30),
-                            unlock_box: false,
-                            notice: String::new(),
-                            reached,
-                            step,
-                            folder,
-                            baseline,
-                            logo: Arc::new(Image::from_bytes(
-                                ImageFormat::Png,
-                                include_bytes!("../../assets/psms-mark.png").to_vec(),
-                            )),
-                            data_version,
-                            cards: Default::default(),
-                            card_open: false,
-                            card_editing: false,
-                            card_fields,
-                            phone_rows: Vec::new(),
-                            email_rows: Vec::new(),
-                            card_photo: None,
-                            reply,
-                            composing: false,
-                            later_open: false,
-                            new_to,
-                            sending: false,
-                        };
-                        if s.screen==Screen::Setup && s.step==1 {s.detect_domain(window,cx);}
-                        s.start_vault(window,cx);
-                        s
-                    })
-                },
-            )
-            .expect("could not create the native pSMS window");
-            cx.activate(true);
-        });
+    launch::Startup::read(path, settings, show_request)?.run();
     Ok(())
 }
 

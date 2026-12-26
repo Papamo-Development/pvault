@@ -86,7 +86,7 @@ jobs:
           $setup = Start-Process "$bin/psms-windows-x64-setup.exe" -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
           if ($setup.ExitCode -ne 0) { throw "Installer failed" }
           $shell = New-Object -ComObject WScript.Shell
-          foreach ($link in @((Join-Path ([Environment]::GetFolderPath('Desktop')) 'pSMS.lnk'), (Join-Path ([Environment]::GetFolderPath('Programs')) 'Papamo SMS/pSMS.lnk'))) {
+          foreach ($link in @((Join-Path ([Environment]::GetFolderPath('Desktop')) 'pVault.lnk'), (Join-Path ([Environment]::GetFolderPath('Programs')) 'Papamo SMS/pVault.lnk'))) {
             if (!(Test-Path $link) -or !(Test-Path ($shell.CreateShortcut($link).TargetPath))) { throw "Missing working shortcut: $link" }
           }
       - name: Build Linux installers with CPack
@@ -165,7 +165,7 @@ jobs:
               [ -e "$bundle" ] && gh release delete-asset "$RELEASE_TAG" "$(basename "$bundle")" --yes
             done
           else
-            gh release create "$RELEASE_TAG" dist/* --verify-tag --draft --generate-notes --title "pSMS $RELEASE_TAG"
+            gh release create "$RELEASE_TAG" dist/* --verify-tag --draft --generate-notes --title "pVault $RELEASE_TAG"
           fi
           gh release edit "$RELEASE_TAG" --draft=false
   rollout:

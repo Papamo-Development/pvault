@@ -99,113 +99,160 @@ fn migrate(export: &Path, output: &Path) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Writes a new 24-word recovery kit PDF without replacing an existing file.
+fn recovery_kit(output: &Path) -> Result<(), &'static str> {
+    use keepassxcr::zeroize::Zeroizing;
+    use std::io::Write;
+    let mut entropy = Zeroizing::new([0u8; 32]);
+    getrandom::fill(entropy.as_mut()).map_err(|_| "cannot generate recovery kit")?;
+    let pdf = Zeroizing::new(papamo_sms::recovery::printable(
+        entropy.as_ref(),
+        "pVault",
+        None,
+    ));
+    let parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut temp =
+        tempfile::NamedTempFile::new_in(parent).map_err(|_| "cannot create private kit")?;
+    temp.write_all(&pdf)
+        .and_then(|_| temp.as_file().sync_all())
+        .map_err(|_| "cannot save kit")?;
+    temp.persist_noclobber(output)
+        .map_err(|_| "choose a new writable kit path")?;
+    println!("Recovery kit saved. Keep it private and offline.");
+    Ok(())
+}
+
+fn add(vault: &Path, output: &Path) -> Result<(), &'static str> {
+    let (mut file, key) = unlock(vault)?;
+    let title = Input::<String>::new()
+        .with_prompt("Entry title")
+        .interact_text()
+        .map_err(|_| "title prompt cancelled")?;
+    let mut entry = Entry::new(title);
+    let username = Password::new()
+        .with_prompt("Username (hidden)")
+        .allow_empty_password(true)
+        .interact()
+        .map_err(|_| "username prompt cancelled")?;
+    entry.set_username(username);
+    entry.set_password(prompt_secret("Login password", true)?.into());
+    file.database.root_mut().entries_mut().push(entry);
+    save_new(file, &key, output)?;
+    println!("Saved updated vault.");
+    Ok(())
+}
+
+fn copy_authenticator(vault: &Path, export: &Path, output: &Path) -> Result<(), &'static str> {
+    let (mut file, key) = unlock(vault)?;
+    let entry = papamo_sms::authenticator_import::read_export(export)?;
+    file.database.root_mut().entries_mut().push(entry);
+    save_new(file, &key, output)?;
+    println!("Saved vault with authenticator.");
+    Ok(())
+}
+
+/// The hosted recovery copy, fetched with the owner's token.
+struct Hosted {
+    remote: papamo_sms::vault_backup::HostedBackup,
+    token: keepassxcr::zeroize::Zeroizing<String>,
+    snapshot: papamo_sms::vault_backup::Snapshot,
+}
+
+impl Hosted {
+    async fn fetch(url: &str, server_ca: Option<&Path>) -> Result<Self, &'static str> {
+        use keepassxcr::zeroize::Zeroizing;
+        let remote = papamo_sms::vault_backup::HostedBackup::connect(url, server_ca)?;
+        let token = Zeroizing::new(prompt_secret("Papamo owner session token", false)?);
+        let snapshot = remote.fetch(&token).await?;
+        Ok(Self {
+            remote,
+            token,
+            snapshot,
+        })
+    }
+
+    async fn run(self, command: Command) -> Result<(), &'static str> {
+        match command {
+            Command::BackupStatus => {
+                println!("Backup revision {}", self.snapshot.revision);
+                Ok(())
+            }
+            Command::Backup {
+                vault,
+                expected_revision,
+            } => self.backup(&vault, expected_revision).await,
+            Command::Restore { output, revision } => self.restore(&output, revision),
+            _ => unreachable!(),
+        }
+    }
+
+    fn keys(&self, confirm: bool) -> Result<papamo_sms::vault_backup::RecoveryKeys, &'static str> {
+        let phrase = keepassxcr::zeroize::Zeroizing::new(prompt_secret(
+            "Shared 24-word recovery phrase",
+            confirm,
+        )?);
+        papamo_sms::vault_backup::RecoveryKeys::from_phrase(&phrase, self.snapshot.subject)
+    }
+
+    async fn backup(self, vault: &Path, expected_revision: i64) -> Result<(), &'static str> {
+        if expected_revision != self.snapshot.revision {
+            return Err("unexpected backup revision; check backup-status");
+        }
+        let (file, _) = unlock(vault)?;
+        let keys = self.keys(self.snapshot.revision == 0)?;
+        let rev = self
+            .remote
+            .upload(&self.token, self.snapshot, expected_revision, &keys, file)
+            .await?;
+        println!("Saved backup revision {rev}.");
+        Ok(())
+    }
+
+    fn restore(mut self, output: &Path, revision: i64) -> Result<(), &'static str> {
+        if revision == 0 || self.snapshot.revision != revision {
+            return Err("requested backup revision is unavailable");
+        }
+        let keys = self.keys(false)?;
+        let key = Credentials::password(prompt_secret("New local vault password", true)?);
+        keys.restore(&mut self.snapshot.envelope, output, &key)?;
+        println!("Restored revision {revision}.");
+        Ok(())
+    }
+}
+
+fn create(vault: &Path) -> Result<(), &'static str> {
+    let key = Credentials::password(prompt_secret("New vault password", true)?);
+    save_new(KdbxFile::new(Database::new("pVault".into())), &key, vault)?;
+    println!("Vault created.");
+    Ok(())
+}
+
 async fn run(cli: Cli) -> Result<(), &'static str> {
     match cli.command {
-        Command::MigrateKit { export, output } => migrate(&export, &output)?,
-        Command::RecoveryKit { output } => {
-            use keepassxcr::zeroize::Zeroizing;
-            use std::io::Write;
-            let mut entropy = Zeroizing::new([0u8; 32]);
-            getrandom::fill(entropy.as_mut()).map_err(|_| "cannot generate recovery kit")?;
-            let pdf = Zeroizing::new(papamo_sms::recovery::printable(
-                entropy.as_ref(),
-                "pVault and pSMS",
-                None,
-            ));
-            let parent = output
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or(Path::new("."));
-            let mut temp =
-                tempfile::NamedTempFile::new_in(parent).map_err(|_| "cannot create private kit")?;
-            temp.write_all(&pdf)
-                .and_then(|_| temp.as_file().sync_all())
-                .map_err(|_| "cannot save kit")?;
-            temp.persist_noclobber(output)
-                .map_err(|_| "choose a new writable kit path")?;
-            println!("Recovery kit saved. Keep it private and offline.");
-        }
-        Command::Create { vault } => {
-            let key = Credentials::password(prompt_secret("New vault password", true)?);
-            save_new(KdbxFile::new(Database::new("pVault".into())), &key, &vault)?;
-            println!("Vault created.");
-        }
-        Command::Add { vault, output } => {
-            let (mut file, key) = unlock(&vault)?;
-            let title = Input::<String>::new()
-                .with_prompt("Entry title")
-                .interact_text()
-                .map_err(|_| "title prompt cancelled")?;
-            let mut entry = Entry::new(title);
-            let username = Password::new()
-                .with_prompt("Username (hidden)")
-                .allow_empty_password(true)
-                .interact()
-                .map_err(|_| "username prompt cancelled")?;
-            entry.set_username(username);
-            entry.set_password(prompt_secret("Login password", true)?.into());
-            file.database.root_mut().entries_mut().push(entry);
-            save_new(file, &key, &output)?;
-            println!("Saved updated vault.");
-        }
+        Command::MigrateKit { export, output } => migrate(&export, &output),
+        Command::RecoveryKit { output } => recovery_kit(&output),
+        Command::Create { vault } => create(&vault),
+        Command::Add { vault, output } => add(&vault, &output),
         Command::CopyAuthenticator {
             vault,
             export,
             output,
-        } => {
-            let (mut file, key) = unlock(&vault)?;
-            let entry = papamo_sms::authenticator_import::read_export(&export)?;
-            file.database.root_mut().entries_mut().push(entry);
-            save_new(file, &key, &output)?;
-            println!("Saved vault with authenticator.");
-        }
-        command @ (Command::BackupStatus | Command::Backup { .. } | Command::Restore { .. }) => {
-            use keepassxcr::zeroize::Zeroizing;
-            use papamo_sms::vault_backup::{HostedBackup, RecoveryKeys};
-            let remote = HostedBackup::connect(&cli.backup_url, cli.server_ca.as_deref())?;
-            let token = Zeroizing::new(prompt_secret("Papamo owner session token", false)?);
-            let mut snapshot = remote.fetch(&token).await?;
-            match command {
-                Command::BackupStatus => println!("Backup revision {}", snapshot.revision),
-                Command::Backup {
-                    vault,
-                    expected_revision,
-                } => {
-                    if expected_revision != snapshot.revision {
-                        return Err("unexpected backup revision; check backup-status");
-                    }
-                    let (file, _) = unlock(&vault)?;
-                    let phrase = Zeroizing::new(prompt_secret(
-                        "Shared 24-word recovery phrase",
-                        snapshot.revision == 0,
-                    )?);
-                    let keys = RecoveryKeys::from_phrase(&phrase, snapshot.subject)?;
-                    let rev = remote
-                        .upload(&token, snapshot, expected_revision, &keys, file)
-                        .await?;
-                    println!("Saved backup revision {rev}.");
-                }
-                Command::Restore { output, revision } => {
-                    if revision == 0 || snapshot.revision != revision {
-                        return Err("requested backup revision is unavailable");
-                    }
-                    let phrase =
-                        Zeroizing::new(prompt_secret("Shared 24-word recovery phrase", false)?);
-                    let keys = RecoveryKeys::from_phrase(&phrase, snapshot.subject)?;
-                    let key =
-                        Credentials::password(prompt_secret("New local vault password", true)?);
-                    keys.restore(&mut snapshot.envelope, &output, &key)?;
-                    println!("Restored revision {revision}.");
-                }
-                _ => unreachable!(),
-            }
-        }
+        } => copy_authenticator(&vault, &export, &output),
         Command::List { vault } => {
             let (file, _) = unlock(&vault)?;
             list(file.database.root(), "");
+            Ok(())
+        }
+        command @ (Command::BackupStatus | Command::Backup { .. } | Command::Restore { .. }) => {
+            Hosted::fetch(&cli.backup_url, cli.server_ca.as_deref())
+                .await?
+                .run(command)
+                .await
         }
     }
-    Ok(())
 }
 
 #[tokio::main]

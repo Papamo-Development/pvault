@@ -106,6 +106,15 @@ impl OpenVault {
             None
         }
     }
+    /// Leaves entries with this address out of every list, and keeps them in the file.
+    fn hide(&mut self, url: &str) {
+        let shown: Vec<bool> = self.rows.iter().map(|r| r.url != url).collect();
+        let before = |end: usize| shown[..end].iter().filter(|keep| **keep).count();
+        for folder in &mut self.folders {
+            folder.range = before(folder.range.start)..before(folder.range.end);
+        }
+        self.rows.retain(|r| r.url != url);
+    }
     fn from_file(file: KdbxFile, source: Source) -> Result<Self, &'static str> {
         let mut result = Self {
             source,

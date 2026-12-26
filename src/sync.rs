@@ -93,65 +93,73 @@ fn verified(p: &Pairing) -> Result<(), AnyError> {
 fn peers(db: &FilePath) -> PathBuf {
     sidecar(db, ".sync-peers")
 }
+fn pair(
+    db: &FilePath,
+    source: String,
+    public_url: &str,
+    output: &FilePath,
+) -> Result<(), AnyError> {
+    let p = Pairing {
+        endpoint: format!(
+            "{}/internal/sync/{}",
+            public_url.trim_end_matches('/'),
+            source
+        ),
+        source,
+        token: crate::desktop::secret(),
+    };
+    verified(&p)?;
+    let folder = peers(db);
+    fs::create_dir_all(&folder)?;
+    let peer = folder.join(&p.source);
+    if peer.try_exists()? {
+        return Err("source already paired; use the existing private pairing file".into());
+    }
+    write_new(output, &p)?;
+    write_new(&peer, &p.token)?;
+    println!(
+        "Pairing file created. Transfer it privately to the sender. Restart the receiver to load the pairing."
+    );
+    Ok(())
+}
+fn connect(db: &FilePath, pairing_file: &FilePath) -> Result<(), AnyError> {
+    let p: Pairing = if pairing_file == FilePath::new("-") {
+        serde_json::from_reader(std::io::stdin().lock())?
+    } else {
+        read(pairing_file)?
+    };
+    verified(&p)?;
+    write_new(&sidecar(db, ".sync-send"), &p)?;
+    println!("Source paired. A running pVault service picks it up within 15 seconds.");
+    Ok(())
+}
+fn print_status(db: &FilePath) -> Result<(), AnyError> {
+    println!("Receiving from {} source(s).", load_peers(db)?.len());
+    if !sidecar(db, ".sync-send").try_exists()? {
+        return Ok(());
+    }
+    let p: Pairing = read(&sidecar(db, ".sync-send"))?;
+    println!("Sending as {}.", p.source);
+    if db.try_exists()? {
+        let conn =
+            rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        if conn.table_exists(None, "sync_queue")? {
+            let count: i64 = conn.query_row("SELECT count(*) FROM sync_queue", [], |r| r.get(0))?;
+            println!("Pending messages: {count}");
+        }
+    }
+    Ok(())
+}
 pub fn setup(db: &FilePath, cmd: Command) -> Result<(), AnyError> {
     match cmd {
         Command::Pair {
             source,
             public_url,
             output,
-        } => {
-            let p = Pairing {
-                endpoint: format!(
-                    "{}/internal/sync/{}",
-                    public_url.trim_end_matches('/'),
-                    source
-                ),
-                source,
-                token: crate::desktop::secret(),
-            };
-            verified(&p)?;
-            let folder = peers(db);
-            fs::create_dir_all(&folder)?;
-            let peer = folder.join(&p.source);
-            if peer.try_exists()? {
-                return Err("source already paired; use the existing private pairing file".into());
-            }
-            write_new(&output, &p)?;
-            write_new(&peer, &p.token)?;
-            println!(
-                "Pairing file created. Transfer it privately to the sender. Restart the receiver to load the pairing."
-            );
-        }
-        Command::Connect { pairing_file } => {
-            let p: Pairing = if pairing_file == FilePath::new("-") {
-                serde_json::from_reader(std::io::stdin().lock())?
-            } else {
-                read(&pairing_file)?
-            };
-            verified(&p)?;
-            write_new(&sidecar(db, ".sync-send"), &p)?;
-            println!("Source paired. A running pSMS service picks it up within 15 seconds.");
-        }
-        Command::Status => {
-            println!("Receiving from {} source(s).", load_peers(db)?.len());
-            if sidecar(db, ".sync-send").try_exists()? {
-                let p: Pairing = read(&sidecar(db, ".sync-send"))?;
-                println!("Sending as {}.", p.source);
-                if db.try_exists()? {
-                    let conn = rusqlite::Connection::open_with_flags(
-                        db,
-                        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-                    )?;
-                    if conn.table_exists(None, "sync_queue")? {
-                        let count: i64 =
-                            conn.query_row("SELECT count(*) FROM sync_queue", [], |r| r.get(0))?;
-                        println!("Pending messages: {count}");
-                    }
-                }
-            }
-        }
-    };
-    Ok(())
+        } => pair(db, source, &public_url, &output),
+        Command::Connect { pairing_file } => connect(db, &pairing_file),
+        Command::Status => print_status(db),
+    }
 }
 fn load_peers(db: &FilePath) -> Result<BTreeMap<String, String>, AnyError> {
     let dir = peers(db);
